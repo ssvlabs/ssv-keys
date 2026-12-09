@@ -76,10 +76,5 @@
     "node-forge": "^1.4.4",
     "prompts": "https://github.com/ssvlabs/prompts.git",
     "vitest": "^4.1.12"
-  },
-  "pnpm": {
-    "overrides": {
-      "node-forge": "^1.4.4"
-    }
   }
 }
