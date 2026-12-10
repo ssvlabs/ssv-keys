@@ -1,0 +1,555 @@
+import { spawn, ChildProcessWithoutNullStreams } from "child_process";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+
+import networkArgument, {
+  NETWORK_BINDING,
+  NETWORK_MAINNET_REFUSAL,
+  NETWORK_MISSING_VALUE,
+  NETWORK_REFUSAL,
+  NETWORK_REPEATED,
+  NetworkSelectionError,
+  SUPPORTED_NETWORKS,
+  parseNetwork,
+  parseNetworkSelection,
+} from "../commands/actions/arguments/network";
+import { KeySharesAction } from "../commands/actions/KeySharesAction";
+
+const FIXED_MESSAGES = [
+  NETWORK_REFUSAL,
+  NETWORK_MAINNET_REFUSAL,
+  NETWORK_MISSING_VALUE,
+  NETWORK_REPEATED,
+];
+
+const BINDING_RE =
+  /valid only for the selected network, owner address and owner nonce/;
+
+const HOODI_CONTRACT = "0x58410Bef803ECd7E63B23664C586A6DB72DAf59c";
+const HOODI_STAGE_CONTRACT = "0xc07B3E9671f884FDa67E1e7D43d952E0e1369fd8";
+
+// Deterministic generator so every run sweeps the same inputs.
+const SEED = 20261210;
+const mulberry32 = (seed: number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const FIXED_REFUSED = [
+  "",
+  " ",
+  "mainnet",
+  "Mainnet",
+  "MAINNET",
+  " mainnet",
+  "sepolia",
+  "holesky",
+  "hoodi ",
+  " hoodi",
+  "hoodi\t",
+  "hoodi\n",
+  "Hoodi",
+  "HOODI",
+  "hoodi-Stage",
+  "Hoodi-Stage",
+  "hoodi_stage",
+  "hoodistage",
+  "hoodi stage",
+  "hoodi-stage ",
+  "hoodi,hoodi-stage",
+  "hoodi=hoodi",
+  "hoodi-stage=1",
+  "undefined",
+  "null",
+  "0",
+  "1",
+  "560048",
+  "hοodi", // Greek omicron
+  "hoodi​", // zero-width space
+  " hoodi", // no-break space
+  "ｈoodi", // fullwidth h
+];
+
+const generateRefused = (count: number): string[] => {
+  const random = mulberry32(SEED);
+  const pick = <T>(items: readonly T[]): T =>
+    items[Math.floor(random() * items.length)];
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-_. \tHOODISTAGE";
+  const bases = ["hoodi", "hoodi-stage", "mainnet"];
+  const out: string[] = [];
+  while (out.length < count) {
+    let value = pick(bases);
+    const steps = 1 + Math.floor(random() * 3);
+    for (let i = 0; i < steps; i++) {
+      const at = Math.floor(random() * (value.length + 1));
+      switch (Math.floor(random() * 5)) {
+        case 0: // flip the case of one letter
+          if (value.length > 0) {
+            const k = Math.min(at, value.length - 1);
+            const c = value[k];
+            const flipped =
+              c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase();
+            value = value.slice(0, k) + flipped + value.slice(k + 1);
+          }
+          break;
+        case 1: // insert a character
+          value = value.slice(0, at) + pick(alphabet.split("")) + value.slice(at);
+          break;
+        case 2: // delete a character
+          value = value.slice(0, at) + value.slice(at + 1);
+          break;
+        case 3: // surrounding whitespace
+          value = random() < 0.5 ? ` ${value}` : `${value} `;
+          break;
+        default: // repeat a part
+          value = value + value.slice(0, at);
+      }
+    }
+    if (!(SUPPORTED_NETWORKS as readonly string[]).includes(value)) {
+      out.push(value);
+    }
+  }
+  return out;
+};
+
+const GENERATED_REFUSED = generateRefused(200);
+
+describe("network selection rule", () => {
+  it("supports exactly hoodi and hoodi-stage", () => {
+    expect([...SUPPORTED_NETWORKS]).toEqual(["hoodi", "hoodi-stage"]);
+    expect(parseNetwork("hoodi")).toBe("hoodi");
+    expect(parseNetwork("hoodi-stage")).toBe("hoodi-stage");
+  });
+
+  it("every fixed refusal names both supported networks", () => {
+    for (const message of FIXED_MESSAGES) {
+      expect(message).toContain("hoodi");
+      expect(message).toContain("hoodi-stage");
+    }
+    expect(NETWORK_MAINNET_REFUSAL).toContain("ssv-keys v2.0.0");
+    expect(NETWORK_MAINNET_REFUSAL).toMatch(/does not support mainnet/);
+    expect(NETWORK_BINDING).toMatch(BINDING_RE);
+  });
+
+  it("refuses fixed and seeded values with a fixed message", () => {
+    expect(GENERATED_REFUSED.length).toBe(200);
+    expect(new Set(GENERATED_REFUSED).size).toBeGreaterThan(150);
+    for (const value of [...FIXED_REFUSED, ...GENERATED_REFUSED]) {
+      let caught: unknown;
+      try {
+        parseNetwork(value);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, JSON.stringify(value)).toBeInstanceOf(
+        NetworkSelectionError
+      );
+      const message = (caught as Error).message;
+      expect(FIXED_MESSAGES, JSON.stringify(value)).toContain(message);
+      if (value.trim().toLowerCase() === "mainnet") {
+        expect(message).toBe(NETWORK_MAINNET_REFUSAL);
+      }
+    }
+  });
+
+  it("refuses values that are not strings", () => {
+    for (const value of [undefined, null, 0, 560048, true, {}, ["hoodi"], () => "hoodi"]) {
+      expect(() => parseNetwork(value)).toThrow(NetworkSelectionError);
+    }
+    expect(() => parseNetwork(undefined)).toThrow(NETWORK_MISSING_VALUE);
+  });
+
+  it("accepts exactly one selection", () => {
+    expect(parseNetworkSelection(["hoodi"])).toBe("hoodi");
+    expect(parseNetworkSelection(["hoodi-stage"])).toBe("hoodi-stage");
+    expect(() => parseNetworkSelection(undefined)).toThrow(NETWORK_MISSING_VALUE);
+    expect(() => parseNetworkSelection([])).toThrow(NETWORK_MISSING_VALUE);
+    expect(() => parseNetworkSelection(["hoodi", "hoodi"])).toThrow(NETWORK_REPEATED);
+    expect(() => parseNetworkSelection(["hoodi", "hoodi-stage"])).toThrow(NETWORK_REPEATED);
+    expect(() => parseNetworkSelection(["Hoodi"])).toThrow(NETWORK_REFUSAL);
+    expect(() => parseNetworkSelection(["mainnet"])).toThrow(NETWORK_MAINNET_REFUSAL);
+    expect(() => parseNetworkSelection("hoodi")).toThrow(NetworkSelectionError);
+  });
+});
+
+describe("network argument", () => {
+  it("is --network / -nw, required, without a default", () => {
+    expect(networkArgument.arg1).toBe("-nw");
+    expect(networkArgument.arg2).toBe("--network");
+    expect(networkArgument.options.required).toBe(true);
+    expect("default" in networkArgument.options).toBe(false);
+    expect("initial" in networkArgument.interactive.options).toBe(false);
+    const help = networkArgument.options.help.replace(/\s+/g, " ");
+    expect(help).toContain("hoodi");
+    expect(help).toContain("hoodi-stage");
+    expect(help).toMatch(BINDING_RE);
+  });
+
+  it("prompt offers only the exact names and requires a choice", () => {
+    const interactive = networkArgument.interactive;
+    expect(interactive.required).toBe(true);
+    expect(interactive.options.type).toBe("select");
+    const message = interactive.options.message.replace(/\s+/g, " ");
+    expect(message).toContain("hoodi");
+    expect(message).toContain("hoodi-stage");
+    expect(message).toMatch(BINDING_RE);
+    const choices = interactive.options.choices as Array<{
+      title: string;
+      value: string;
+      disabled?: boolean;
+    }>;
+    const selectable = choices.filter((choice) => !choice.disabled);
+    expect(selectable.map((choice) => choice.value)).toEqual([
+      "hoodi",
+      "hoodi-stage",
+    ]);
+    expect(selectable.map((choice) => choice.title)).toEqual([
+      "hoodi",
+      "hoodi-stage",
+    ]);
+    // The highlighted entry when the prompt opens cannot be submitted.
+    expect(choices[0].disabled).toBe(true);
+    expect(interactive.options.validate("hoodi")).toBe(true);
+    expect(interactive.options.validate("hoodi-stage")).toBe(true);
+    for (const value of [...FIXED_REFUSED, ...GENERATED_REFUSED.slice(0, 20)]) {
+      expect(FIXED_MESSAGES).toContain(interactive.options.validate(value));
+    }
+  });
+
+  it("checks a pre-filled value as given", () => {
+    const check = networkArgument.interactive.validatePrefill;
+    expect(() => check(["hoodi"])).not.toThrow();
+    expect(() => check(["hoodi-stage"])).not.toThrow();
+    expect(() => check([undefined])).toThrow(NETWORK_MISSING_VALUE);
+    expect(() => check([""])).toThrow(NETWORK_MISSING_VALUE);
+    expect(() => check(["hoodi "])).toThrow(NETWORK_REFUSAL);
+    expect(() => check(["undefined"])).toThrow(NETWORK_REFUSAL);
+    expect(() => check(["hoodi", "hoodi"])).toThrow(NETWORK_REPEATED);
+  });
+
+  it("is asked before the keystore password and keeps the other arguments", () => {
+    const names = KeySharesAction.options.arguments.map(
+      (argument: any) => `${argument.arg1} ${argument.arg2}`
+    );
+    expect(names).toContain("-nw --network");
+    for (const existing of [
+      "-ks --keystore",
+      "-ps --password",
+      "-oids --operator-ids",
+      "-oks --operator-keys",
+      "-of --output-folder",
+      "-oa --owner-address",
+      "-on --owner-nonce",
+    ]) {
+      expect(names).toContain(existing);
+    }
+    expect(names.indexOf("-nw --network")).toBeLessThan(
+      names.indexOf("-ps --password")
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Built command line
+// ---------------------------------------------------------------------------
+
+const operatorKeys = [
+  "LS0tLS1CRUdJTiBSU0EgUFVCTElDIEtFWS0tLS0tCk1JSUJJakFOQmdrcWhraUc5dzBCQVFFRkFBT0NBUThBTUlJQkNnS0NBUUVBdHhHZEx6QVBnR0hhYWVoYUN6a0YKTmdiSmZ6WndCQnlsVFhMdWxPc3ErMzA2NCtBUFNQZHh3YmVXalpPRWpvWC9rRy9EaHNUVmw5eGw0SktUdWxpQwpYdlpMZXRpd3ZuM3RYQTFTKzNGTnJLZ1FjNFBnSHppd1RKL01yMEdyRzFyYWpvYm9VMGVETU5Hbi8zL3BRdk1WCks5bFNuY1QyaFhLbW1PdDdtQUUyK3ltT0JOZDhKU3g5NnA3ajFWdDNwc2d4ZzJMTUU0Nnd2dEpPVyswUWdNVDMKSDNEVjVSTWZWUlU4Z29nUFptbjNYRUR4RUJLZUtmaFZHVjlYNmFhcXkvU2Y4aEo3aG16eVcrQ3F1bkFYYWUySwo5ZDdSL0g0dStZcGovaU5NYkNQNi9GOGlIOCtQbWRyTmtUUFRPakwrb05HZVlNSVB3L1hYVStZbkhzcGp4SjRMCnBRSURBUUFCCi0tLS0tRU5EIFJTQSBQVUJMSUMgS0VZLS0tLS0K",
+  "LS0tLS1CRUdJTiBSU0EgUFVCTElDIEtFWS0tLS0tCk1JSUJJakFOQmdrcWhraUc5dzBCQVFFRkFBT0NBUThBTUlJQkNnS0NBUUVBeFArYkhwYS85WlhJUkJUR0JFWmcKN2hxa1Rra0VRUnZnTFJTV0E3K2cwbHkvVlpUczlFVTBjcXZFNURvUmxseVhrTHNVcnplOTZaOFJPNllmNC9LZQpta3hudk1YeHFUanlITGNkWlhIN1pFMmhWUnZRRVA3TE9hL3RCRHFYYVlHVklZbEYwWWIrVlFhSUczbGg4QmpCClN2ZE9rVERwblJLU1g2Z0ZnTTZVMy9FcFQyVlZRR1Y3VjIrNTF0YlM4WGJpUVQ3OTdwZmpBVEU4VmZseXBPUFIKYU5PREpjWnBlWjFjR0JCMWVJTUlGMlFGMFBCdGQzZ1ZVbDU5RFBHRFRZSUh2VnRrdkhSVHR3a1hOS2EveXV3SApnb1JhZjE4SDZTRy9vazFUM0l4WFYwdk1GdGlvUDJGWVh6UlNzaDBTcnlBR255azB0MElKb0JPMzBtZjFUeXZxCmN3SURBUUFCCi0tLS0tRU5EIFJTQSBQVUJMSUMgS0VZLS0tLS0K",
+  "LS0tLS1CRUdJTiBSU0EgUFVCTElDIEtFWS0tLS0tCk1JSUJJakFOQmdrcWhraUc5dzBCQVFFRkFBT0NBUThBTUlJQkNnS0NBUUVBem9hb09qQWIvVTQ3QitTWit6WUYKcm5TNHBMbUZnL2RYc3pCYWpaSm5zTWJoSzZISHFCdnZwRXZHWHpsU1Q3R3lWTDVQbzVaNEVSQzdPdXBHK2JQWQptQTgwNXZPb3FqYmNkVVlwclgyb1c4K1V1aFZJdUwyd2QvQXJqRDFScUc5eUV6WkRuUVdDdmplaElTQ1NXWFNPCmppbWxTbkpPZTd1Z0hwOXJWRkh3bVlwNGQyOWRBWFc2YTJZdndDRm1oVE9mdUMrSVNESzJTck9JWC9hVnZ5ekgKMU1OY0VmUTNaSGxjYmZQMDdTMVNqN25WYWhqM1hVUEIyMDMxOTRpQU9zcVRaOVFuU3NUamtydGF1MW1SV21aMQpFNm9nYTNJQ2t0YWs5M2FqcElYV3JKUzMwVERtSDhPckpKanVoQm4zaXRrK1o1Szg5SEdXa3FLME1wN2tYOGxPCi93SURBUUFCCi0tLS0tRU5EIFJTQSBQVUJMSUMgS0VZLS0tLS0K",
+  "LS0tLS1CRUdJTiBSU0EgUFVCTElDIEtFWS0tLS0tCk1JSUJJakFOQmdrcWhraUc5dzBCQVFFRkFBT0NBUThBTUlJQkNnS0NBUUVBcWMwUjlWRm9pM1NIeDl2alppb1gKRllwNFhkRjB2emRRRjRLRnozVklYaU5US3Vzck5mSW0zSm1FbWlSQmw4RmRvTmliRC9SZFc1YkFRUzN1UE5MRApGdHZVZ2p3bXBFNEdvcUpmSXZSWENWK2ROamcyNDU5aW44UnlkK0FUbm5qZXRYYWFSN3JNUlIreDRrcVlONkR4CkZoc2llZGgrZG0xTXNtMTRzc2FhMmZ3TExXamlzMDhTZlJZcXhjVHVCd24zUzFFajUwZzVrRG1RRmVyWUxBY2EKSXFOaFNsc0ZJZE50dHFkMUdSR3o0SFFPQmcyQk9iWWdwNEhEZTFLb0xmREdyMHNzRWFZMnRoeVZZOE9FaHh3YgpwUE1NTEk3NmFpUHdJQUsyM1MzWHZLS3ZtRXc1T1FFM0ptWXJrRDFDMTdoRGNWdUxkODV4YnZFSUFENms3b0NJCnB3SURBUUFCCi0tLS0tRU5EIFJTQSBQVUJMSUMgS0VZLS0tLS0K",
+];
+const operatorIds = [123, 456, 789, 777];
+const ownerAddress = "0x81592c3de184a3e2c0dcb5a261bc107bfa91f494";
+const password = "123123123";
+const keystorePath = path.join(__dirname, "./keystores/keystore.json");
+
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g; // eslint-disable-line no-control-regex
+const plain = (text: string) => text.replace(ANSI_RE, "").replace(/\s+/g, " ");
+
+const tempDirs: string[] = [];
+const makeTempDir = (prefix: string) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+
+let buildDir = "";
+let homeDir = "";
+
+const shareFlags = (outputFolder: string, nonce = 1) => [
+  `--keystore=${keystorePath}`,
+  `--password=${password}`,
+  `--operator-ids=${operatorIds.join(",")}`,
+  `--operator-keys=${operatorKeys.join(",")}`,
+  `--owner-address=${ownerAddress}`,
+  `--owner-nonce=${nonce}`,
+  `--output-folder=${outputFolder}`,
+];
+
+type Running = {
+  child: ChildProcessWithoutNullStreams;
+  output: () => string;
+  waitFor: (pattern: RegExp, ms: number) => Promise<void>;
+  done: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+};
+
+const start = (entry: "cli.js" | "cli-interactive.js", args: string[]): Running => {
+  const child = spawn(process.execPath, [path.join(buildDir, entry), ...args], {
+    stdio: ["pipe", "pipe", "pipe"],
+    cwd: homeDir,
+    env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+  });
+  let text = "";
+  child.stdout.on("data", (data) => (text += data.toString()));
+  child.stderr.on("data", (data) => (text += data.toString()));
+  const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve) => child.on("close", (code, signal) => resolve({ code, signal }))
+  );
+  const waitFor = (pattern: RegExp, ms: number) =>
+    new Promise<void>((resolve, reject) => {
+      const started = Date.now();
+      const timer = setInterval(() => {
+        if (pattern.test(plain(text))) {
+          clearInterval(timer);
+          resolve();
+        } else if (Date.now() - started > ms || child.exitCode !== null) {
+          clearInterval(timer);
+          reject(new Error(`did not see ${pattern} in: ${plain(text)}`));
+        }
+      }, 50);
+    });
+  return { child, output: () => text, waitFor, done };
+};
+
+const run = async (
+  entry: "cli.js" | "cli-interactive.js",
+  args: string[],
+  ms = 20_000
+) => {
+  const running = start(entry, args);
+  const timer = setTimeout(() => running.child.kill("SIGKILL"), ms);
+  const { code, signal } = await running.done;
+  clearTimeout(timer);
+  return { code, signal, output: plain(running.output()) };
+};
+
+const filesIn = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const expectFixedRefusal = (output: string, value?: string) => {
+  expect(
+    FIXED_MESSAGES.some((message) => output.includes(plain(message))),
+    output
+  ).toBe(true);
+  // The raw value is never repeated back.
+  if (value && value.trim().length >= 3 && !FIXED_MESSAGES.join(" ").includes(value.trim())) {
+    expect(output).not.toContain(value.trim());
+  }
+};
+
+const PROMPT_RE = /Select the network/;
+const DOWN = "\x1b[B";
+const UP = "\x1b[A";
+const ENTER = "\r";
+const CTRL_C = "\x03";
+
+const CLI_REFUSED = [
+  "mainnet",
+  "",
+  "Hoodi",
+  "hoodi ",
+  "undefined",
+  "sepolia",
+  "hoodi-stage=1",
+  ...GENERATED_REFUSED.slice(0, 5),
+];
+
+describe("built command line", () => {
+  beforeAll(async () => {
+    buildDir = makeTempDir("ssv-keys-network-build-");
+    homeDir = makeTempDir("ssv-keys-network-home-");
+    await new Promise<void>((resolve, reject) => {
+      const build = spawn(
+        "pnpm",
+        ["exec", "vite", "build", "--outDir", JSON.stringify(buildDir), "--emptyOutDir"],
+        { cwd: path.join(__dirname, "../.."), shell: true, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      let log = "";
+      build.stdout.on("data", (data) => (log += data.toString()));
+      build.stderr.on("data", (data) => (log += data.toString()));
+      build.on("close", (code) =>
+        code === 0 && fs.existsSync(path.join(buildDir, "cli.js"))
+          ? resolve()
+          : reject(new Error(`build failed (${code}): ${log}`))
+      );
+      build.on("error", reject);
+    });
+  }, 180_000);
+
+  afterAll(() => {
+    for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("help names both networks and the binding", async () => {
+    const out = makeTempDir("ssv-keys-network-out-");
+    const { code, output } = await run("cli.js", ["shares", "--help"]);
+    expect(code).toBe(0);
+    expect(output).toContain("-nw NETWORK, --network NETWORK");
+    expect(output).toContain("hoodi");
+    expect(output).toContain("hoodi-stage");
+    expect(output).toMatch(BINDING_RE);
+    for (const flag of [
+      "--keystore",
+      "--password",
+      "--operator-ids",
+      "--operator-keys",
+      "--output-folder",
+      "--owner-address",
+      "--owner-nonce",
+    ]) {
+      expect(output).toContain(flag);
+    }
+    expect(output).not.toContain("Key distribution successful");
+    expect(filesIn(out)).toEqual([]);
+  });
+
+  it("non-interactive mode refuses a missing network", async () => {
+    const out = makeTempDir("ssv-keys-network-out-");
+    const { code, output } = await run("cli.js", ["shares", ...shareFlags(out)]);
+    expect(code).not.toBe(0);
+    expect(code).not.toBeNull();
+    expect(output).toContain("--network");
+    expect(filesIn(out)).toEqual([]);
+  });
+
+  it("non-interactive mode refuses unsupported values without writing a file", async () => {
+    for (const value of CLI_REFUSED) {
+      const out = makeTempDir("ssv-keys-network-out-");
+      const { output } = await run("cli.js", [
+        "shares",
+        `--network=${value}`,
+        ...shareFlags(out),
+      ]);
+      expectFixedRefusal(output, value);
+      if (value === "mainnet") expect(output).toContain("ssv-keys v2.0.0");
+      expect(filesIn(out), JSON.stringify(value)).toEqual([]);
+    }
+  }, 240_000);
+
+  it("non-interactive mode refuses a repeated network", async () => {
+    const out = makeTempDir("ssv-keys-network-out-");
+    const { output } = await run("cli.js", [
+      "shares",
+      "--network=hoodi",
+      "-nw",
+      "hoodi-stage",
+      ...shareFlags(out),
+    ]);
+    expect(output).toContain(plain(NETWORK_REPEATED));
+    expect(filesIn(out)).toEqual([]);
+  });
+
+  it("pre-filled mode refuses unsupported values before any prompt", async () => {
+    const cases: string[][] = [
+      ...CLI_REFUSED.map((value) => [`--network=${value}`]),
+      ["--network", "hoodi"],
+      ["-nw", "hoodi-stage"],
+      ["--network"],
+      ["-nw=Hoodi"],
+      ["--network=hoodi", "--network=hoodi"],
+      ["--network=hoodi", "-nw=hoodi-stage"],
+    ];
+    for (const networkArgs of cases) {
+      const out = makeTempDir("ssv-keys-network-out-");
+      const { signal, output } = await run(
+        "cli-interactive.js",
+        [...networkArgs, ...shareFlags(out)],
+        15_000
+      );
+      expect(signal, JSON.stringify(networkArgs)).toBeNull();
+      expect(output).not.toMatch(PROMPT_RE);
+      expectFixedRefusal(output);
+      expect(filesIn(out), JSON.stringify(networkArgs)).toEqual([]);
+    }
+  }, 300_000);
+
+  it("pre-filled mode refuses before asking for the keystore or password", async () => {
+    const { signal, output } = await run("cli-interactive.js", ["--network=mainnet"], 15_000);
+    expect(signal).toBeNull();
+    expect(output).toContain(plain(NETWORK_MAINNET_REFUSAL));
+    expect(output).not.toMatch(/keystore file|password/i);
+  });
+
+  it("asks for the network first and treats abort as failure", async () => {
+    const running = start("cli-interactive.js", []);
+    try {
+      await running.waitFor(PROMPT_RE, 15_000);
+      const shown = plain(running.output());
+      expect(shown).toContain("hoodi");
+      expect(shown).toContain("hoodi-stage");
+      expect(shown).toMatch(BINDING_RE);
+      expect(shown).not.toMatch(/keystore file|password/i);
+      running.child.stdin.write(CTRL_C);
+      const timer = setTimeout(() => running.child.kill("SIGKILL"), 10_000);
+      const { code, signal } = await running.done;
+      clearTimeout(timer);
+      expect(signal).toBeNull();
+      expect(code).not.toBe(0);
+      expect(filesIn(path.join(homeDir, "ssv-keys"))).toEqual([]);
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  }, 60_000);
+
+  const choose = async (keys: string[], expectedContract: string) => {
+    const out = makeTempDir("ssv-keys-network-out-");
+    const running = start("cli-interactive.js", shareFlags(out));
+    try {
+      await running.waitFor(PROMPT_RE, 15_000);
+      // Return on the opening entry selects nothing.
+      running.child.stdin.write(ENTER);
+      await sleep(1_500);
+      expect(running.child.exitCode).toBeNull();
+      expect(filesIn(out)).toEqual([]);
+      for (const key of keys) {
+        running.child.stdin.write(key);
+        await sleep(200);
+      }
+      running.child.stdin.write(ENTER);
+      running.child.stdin.end();
+      const timer = setTimeout(() => running.child.kill("SIGKILL"), 60_000);
+      const { code, signal } = await running.done;
+      clearTimeout(timer);
+      expect(signal, plain(running.output())).toBeNull();
+      expect(code).toBe(0);
+      const files = filesIn(out);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatch(/^keyshares-\d+\.json$/);
+      const content = JSON.parse(fs.readFileSync(path.join(out, files[0]), "utf8"));
+      expect(content.version).toBe("v2.0.0");
+      expect(content.shares).toHaveLength(1);
+      expect(content.shares[0].data.chainId).toBe(560048);
+      expect(content.shares[0].data.contractAddress).toBe(expectedContract);
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  };
+
+  it("prompt selects hoodi by an explicit choice", async () => {
+    await choose([DOWN], HOODI_CONTRACT);
+  }, 120_000);
+
+  it("prompt selects hoodi-stage by an explicit choice", async () => {
+    await choose([UP], HOODI_STAGE_CONTRACT);
+  }, 120_000);
+});
