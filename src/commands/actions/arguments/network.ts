@@ -22,6 +22,7 @@ export const NETWORK_REFUSAL = `Unsupported network. Use --network=hoodi or --ne
 export const NETWORK_MAINNET_REFUSAL = `This version of ssv-keys does not support mainnet. Use ssv-keys v2.0.0 for mainnet. Supported networks: ${NAMES}.`;
 export const NETWORK_MISSING_VALUE = `The network has no value. Use --network=hoodi or --network=hoodi-stage, with "=" between the flag and the value.`;
 export const NETWORK_REPEATED = `The network was given more than once. Give exactly one --network=hoodi or --network=hoodi-stage.`;
+export const NETWORK_ABBREVIATED = `The network flag must be written in full. Use --network=hoodi or --network=hoodi-stage (or -nw=hoodi or -nw=hoodi-stage).`;
 
 export class NetworkSelectionError extends SSVKeysException {}
 
@@ -81,6 +82,9 @@ const validate = (value: unknown): true | string => {
 export default {
   arg1: "-nw",
   arg2: "--network",
+  // Only the exact spellings select a network; a shortened flag that the
+  // command line parser would complete to --network is refused with this.
+  abbreviationRefusal: NETWORK_ABBREVIATED,
   options: {
     type: String,
     required: true,

@@ -1,9 +1,10 @@
 import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 
-// An operator ID written in plain decimal digits, so that a value such as
-// "12abc", "1.5", "1e3" or "012" is refused instead of being read as another
+// An operator ID written in decimal digits only (leading zeros allowed, as in
+// earlier versions: "02847" names 2847), so that a value such as "12abc",
+// "1.5", "1e3", "+12" or "0x10" is refused instead of being read as another
 // number.
-const OPERATOR_ID_TEXT = /^[1-9][0-9]*$/;
+const OPERATOR_ID_TEXT = /^[0-9]+$/;
 
 export const OWNER_NONCE_REFUSAL = `Invalid owner nonce: the owner nonce must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}`;
 
@@ -33,7 +34,7 @@ export const parseOwnerNonce = (raw: unknown): number => {
 export const parseOperatorId = (raw: unknown, position: number): number => {
   const token = typeof raw === "string" ? raw.trim() : "";
   const id = Number(token);
-  if (!OPERATOR_ID_TEXT.test(token) || !Number.isSafeInteger(id)) {
+  if (!OPERATOR_ID_TEXT.test(token) || id < 1 || !Number.isSafeInteger(id)) {
     throw new SSVKeysException(
       `Invalid operator ID at position ${position}: operator IDs must be positive whole numbers`
     );

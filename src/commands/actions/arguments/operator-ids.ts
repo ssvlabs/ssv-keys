@@ -26,19 +26,22 @@ export default {
     prefillValue: (token: string, position: number): number =>
       parseOperatorId(token, position),
     options: {
-      type: "number",
+      // Typed as text, so the ID reaches the same rule as the command line
+      // exactly as typed, never filtered or parsed into another number.
+      type: "text",
       message: "Enter operator ID for {{index}} operator",
-      validate: (operatorId: number): boolean | string => {
-        if (uniqueOperatorIds[operatorId]) {
+      validate: (operatorId: unknown): boolean | string => {
+        let id: number;
+        try {
+          id = parseOperatorId(String(operatorId ?? ""), 0);
+        } catch {
+          return "Invalid operator ID format";
+        }
+        if (uniqueOperatorIds[id]) {
           return "This operator ID is already used";
         }
-        const returnValue = !(Number.isInteger(operatorId) && operatorId > 0)
-          ? "Invalid operator ID format"
-          : true;
-        if (returnValue === true) {
-          uniqueOperatorIds[operatorId] = true;
-        }
-        return returnValue;
+        uniqueOperatorIds[id] = true;
+        return true;
       },
     },
     validateList: (items: []) => {

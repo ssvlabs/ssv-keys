@@ -16,8 +16,18 @@ export default {
       rawValues.forEach((raw) => parseOwnerNonce(raw));
     },
     options: {
-      type: 'number',
+      // Typed as text, so the nonce reaches the same rule as the command line
+      // exactly as typed, never filtered or parsed into another number.
+      type: 'text',
       message: 'Please provide a valid owner nonce of the account (owner address) obtained using the ssv-scanner tool',
+      validate: (value: unknown): true | string => {
+        try {
+          parseOwnerNonce(String(value ?? ''));
+          return true;
+        } catch (error: any) {
+          return error.message;
+        }
+      },
     }
   }
 };

@@ -18,6 +18,49 @@ const ordinalSuffixOf = (i: number): string => {
   return i + "th";
 };
 
+/**
+ * Whether the command line parser would complete `token` to `option` without
+ * it being written in full: a long option is completed from any shorter
+ * prefix before "=", and a single-dash option from a shorter prefix of the
+ * whole token.
+ */
+export const abbreviates = (token: string, option: string): boolean => {
+  if (token === option) return false;
+  if (option.startsWith("--")) {
+    if (!token.startsWith("--")) return false;
+    const separator = token.indexOf("=");
+    const name = separator === -1 ? token : token.slice(0, separator);
+    return name.length > 2 && name !== option && option.startsWith(name);
+  }
+  return (
+    token.length >= 2 &&
+    token.startsWith("-") &&
+    !token.startsWith("--") &&
+    option.startsWith(token)
+  );
+};
+
+export const ARGUMENTS_REFUSAL =
+  "unrecognized or malformed arguments (not repeated here). Give each value as --name=value with a name from --help.";
+
+/**
+ * A parser error that would repeat what was typed on the command line, where
+ * a network value could be, is replaced by a fixed message.
+ */
+export const publicParserError = (message: string): string =>
+  /^(unrecognized arguments:|ambiguous option:)|: (invalid choice:|ignored explicit argument)/.test(
+    message
+  )
+    ? ARGUMENTS_REFUSAL
+    : message;
+
+const isPaired = (argument: any): boolean =>
+  !!argument.interactive?.repeat &&
+  (argument.interactive?.repeatWith || []).length > 0;
+
+export const pairedCountsRefusal = (names: string[]): string =>
+  `The values of ${names.join(" and ")} must have the same count, one of each for every operator.`;
+
 export class BaseCommand extends ArgumentParser {
   /**
    * List of all supported command actions.
@@ -110,7 +153,8 @@ export class BaseCommand extends ArgumentParser {
     clearProcessArgs?: boolean
   ): Record<string, any> {
     const actionArguments = this.getArgumentsForAction(selectedAction);
-    const parser = new ArgumentParser();
+    // The same parser class, so its errors never repeat a token either.
+    const parser = new BaseCommand();
     const [, args] = parser.parse_known_args();
     const parsedArgs: Record<string, any> = {};
     // Every value of each argument, exactly as written after the first "="
@@ -155,6 +199,23 @@ export class BaseCommand extends ArgumentParser {
         );
       }
       parsedArgs[this.sanitizeArgument(argument.arg2)] = rawValues[0];
+    }
+    // Values asked for in pairs (an operator ID with its key) must come in
+    // equal numbers when both are pre-filled; none is dropped.
+    for (const argument of actionArguments) {
+      for (const partnerName of argument.interactive?.repeatWith || []) {
+        const own = parsedArgs[this.sanitizeArgument(argument.arg2)];
+        const partner = parsedArgs[this.sanitizeArgument(partnerName)];
+        if (
+          own !== undefined &&
+          partner !== undefined &&
+          own.split(",").length !== partner.split(",").length
+        ) {
+          throw new SSVKeysException(
+            pairedCountsRefusal([argument.arg2, partnerName])
+          );
+        }
+      }
     }
     parsedArgs["action"] = selectedAction;
     prompts.override(parsedArgs);
@@ -346,6 +407,22 @@ export class BaseCommand extends ArgumentParser {
         repeatCount++;
       }
 
+      // Every pre-filled value of a paired list must have been used: when
+      // only one side was pre-filled, the answers must match its count.
+      if (isPaired(argument)) {
+        const names = [argument.arg2, ...argument.interactive.repeatWith];
+        for (const name of names) {
+          const key = this.sanitizeArgument(name);
+          if (
+            preFilledValues[key] !== undefined &&
+            preFilledValues[key].split(",").length !==
+              (multi[key] || []).length
+          ) {
+            throw new SSVKeysException(pairedCountsRefusal(names));
+          }
+        }
+      }
+
       // if end of repeat logic, need to validate the list if validator exists
       if (argument.interactive?.repeat && argument.interactive?.validateList) {
         argument.interactive?.validateList(multi[promptOptions.name]);
@@ -397,6 +474,16 @@ export class BaseCommand extends ArgumentParser {
   }
 
   /**
+   * Parser errors keep their usage text and exit status; an error that would
+   * repeat a command line token is given a fixed message instead.
+   */
+  override error(message: string | Error): void {
+    super.error(
+      publicParserError(message instanceof Error ? message.message : message)
+    );
+  }
+
+  /**
    * Compile final prompt options
    * @param argument
    */
@@ -421,6 +508,23 @@ export class BaseCommand extends ArgumentParser {
     // Non-interactive execution
     // Add actions
     this.addActionsSubParsers();
+    // An argument that must be written in full is refused in any shortened
+    // form the parser would otherwise complete to it.
+    const tokens = process.argv.slice(2);
+    for (const action of this.actions) {
+      for (const argument of action.options.arguments) {
+        if (!argument.abbreviationRefusal) continue;
+        const shortened = tokens.some((token: string) =>
+          [argument.arg1, argument.arg2].some((option: string) =>
+            abbreviates(token, option)
+          )
+        );
+        if (shortened) {
+          this.error(argument.abbreviationRefusal);
+          return;
+        }
+      }
+    }
     // Execute action
     const args = this.parse_args();
     if (!args.func) {
