@@ -1,5 +1,6 @@
 import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 import { isOperatorsLengthValid } from "../validators";
+import { parseOperatorId, parseOperatorIdList } from "../validators/whole-number";
 
 const uniqueOperatorIds: any = {};
 
@@ -14,6 +15,16 @@ export default {
   interactive: {
     repeat: "Input another operator?",
     repeatWith: ["--operator-keys"],
+    // A pre-filled list is checked as written, by the same rule as the
+    // command line, before any prompt; each ID is then given to its prompt
+    // as the number written.
+    validatePrefill: (rawValues: Array<string | undefined>): void => {
+      for (const raw of rawValues) {
+        if (raw !== undefined) parseOperatorIdList(raw);
+      }
+    },
+    prefillValue: (token: string, position: number): number =>
+      parseOperatorId(token, position),
     options: {
       type: "number",
       message: "Enter operator ID for {{index}} operator",

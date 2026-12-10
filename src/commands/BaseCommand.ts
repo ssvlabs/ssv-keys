@@ -1,5 +1,6 @@
 import prompts from "prompts";
 import { ArgumentParser, SubParser } from "argparse";
+import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 import { BaseAction } from "./actions/BaseAction";
 
 const ordinalSuffixOf = (i: number): string => {
@@ -112,37 +113,48 @@ export class BaseCommand extends ArgumentParser {
     const parser = new ArgumentParser();
     const [, args] = parser.parse_known_args();
     const parsedArgs: Record<string, any> = {};
-    // Values of arguments that check their pre-filled form, exactly as written.
+    // Every value of each argument, exactly as written after the first "="
+    // (undefined when the flag has no "=value").
     const rawPrefills = new Map<any, Array<string | undefined>>();
-    for (const arg of args) {
+    let unrecognized = 0;
+    for (const [index, arg] of args.entries()) {
       const separator = arg.indexOf("=");
       const flag = separator === -1 ? arg : arg.slice(0, separator);
-      const checked = actionArguments.find(
-        (argument: any) =>
-          (flag === argument.arg1 || flag === argument.arg2) &&
-          argument.interactive?.validatePrefill
+      // The name must be one of the argument's two spellings exactly.
+      const argument = actionArguments.find(
+        (candidate: any) => flag === candidate.arg1 || flag === candidate.arg2
       );
-      if (checked) {
-        rawPrefills.set(checked, [
-          ...(rawPrefills.get(checked) || []),
-          separator === -1 ? undefined : arg.slice(separator + 1),
-        ]);
+      if (!argument) {
+        unrecognized = unrecognized || index + 1;
+        continue;
       }
-      const argData = arg.split("=");
-      // Find short arg1 and replace with long arg2
-      for (const argument of actionArguments) {
-        if (argData[0] === argument.arg1) {
-          argData[0] = argument.arg2;
-          break;
-        }
-      }
-      const argumentName = this.sanitizeArgument(argData[0]);
-      parsedArgs[argumentName] = String(argData[1]).trim();
+      rawPrefills.set(argument, [
+        ...(rawPrefills.get(argument) || []),
+        separator === -1 ? undefined : arg.slice(separator + 1),
+      ]);
     }
     // Refuse a pre-filled value before any prompt, instead of substituting
-    // another value or asking for one.
+    // another value or asking for one. Refusals never repeat the value.
     for (const [argument, rawValues] of rawPrefills) {
-      argument.interactive.validatePrefill(rawValues);
+      argument.interactive?.validatePrefill?.(rawValues);
+    }
+    if (unrecognized) {
+      throw new SSVKeysException(
+        `Unrecognized argument at position ${unrecognized}. Give each value as --name=value or -short=value, with a name from --help written exactly as shown.`
+      );
+    }
+    for (const [argument, rawValues] of rawPrefills) {
+      if (rawValues.includes(undefined)) {
+        throw new SSVKeysException(
+          `The argument ${argument.arg2} has no value. Give it as ${argument.arg2}=value, with "=" between the name and the value.`
+        );
+      }
+      if (new Set(rawValues).size > 1) {
+        throw new SSVKeysException(
+          `The argument ${argument.arg2} was given more than once with different values. Give it once.`
+        );
+      }
+      parsedArgs[this.sanitizeArgument(argument.arg2)] = rawValues[0];
     }
     parsedArgs["action"] = selectedAction;
     prompts.override(parsedArgs);
@@ -174,11 +186,13 @@ export class BaseCommand extends ArgumentParser {
   ) {
     let preFilledValue =
       preFilledValues[promptOptions.name].split(",")[dataIndex];
-    if (argument.interactive.options.type === "number") {
-      preFilledValue = parseFloat(preFilledValue);
-      if (String(preFilledValue).endsWith(".0")) {
-        preFilledValue = parseInt(String(preFilledValue), 10);
-      }
+    // A value is converted only by its argument's own rule, which reads the
+    // text as written; otherwise it is passed on unchanged.
+    if (preFilledValue !== undefined && argument.interactive.prefillValue) {
+      preFilledValue = argument.interactive.prefillValue(
+        preFilledValue,
+        dataIndex
+      );
     }
     const override = {
       ...preFilledValues,

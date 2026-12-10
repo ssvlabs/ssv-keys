@@ -14,6 +14,7 @@ import {
   keystorePasswordValidator,
   isOperatorsLengthValid,
 } from "./validators";
+import { parseOperatorIdList, parseOwnerNonce } from "./validators/whole-number";
 import {
   networkArgument,
   keystoreArgument,
@@ -31,10 +32,6 @@ type Operator = {
   id: number;
   operatorKey: string;
 };
-
-// A whole number written in plain decimal digits, so that a value such as
-// "12abc", "1.5" or "1e3" is refused instead of being read as another number.
-const DECIMAL_INTEGER = /^(0|[1-9][0-9]*)$/;
 
 /**
  * Command to build keyshares from user input.
@@ -181,38 +178,15 @@ export class KeySharesAction extends BaseAction {
       );
     }
 
-    const seen = new Set<number>();
-    return operatorIds.map((idString: string, index: number) => {
-      // Check the written ID before converting it, so it is never truncated.
-      const token = idString.trim();
-      const id = Number(token);
-      if (!DECIMAL_INTEGER.test(token) || id < 1 || !Number.isSafeInteger(id)) {
-        throw new SSVKeysException(
-          `Invalid operator ID at position ${index}: operator IDs must be positive whole numbers`
-        );
-      }
-      if (seen.has(id)) {
-        throw new SSVKeysException(
-          `Duplicate operator ID at position ${index}: each operator ID can be used once`
-        );
-      }
-      seen.add(id);
-
-      // The key is passed on exactly as given.
-      const operatorKey = operatorKeys[index];
-      return { id, operatorKey };
-    });
+    // Each written ID is checked before it is converted, so it is never
+    // truncated; each can be used once.
+    const ids = parseOperatorIdList(operatorIds.join(","));
+    // The key is passed on exactly as given.
+    return ids.map((id, index) => ({ id, operatorKey: operatorKeys[index] }));
   }
 
   private getOwnerNonce(): number {
-    const token = String(this.args.owner_nonce ?? "").trim();
-    const nonce = Number(token);
-    if (!DECIMAL_INTEGER.test(token) || !Number.isSafeInteger(nonce)) {
-      throw new SSVKeysException(
-        `Invalid owner nonce: the owner nonce must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}`
-      );
-    }
-    return nonce;
+    return parseOwnerNonce(this.args.owner_nonce);
   }
 
   private async processFile(
