@@ -1,4 +1,4 @@
-import { SSVKeysException } from "@ssv-labs/ssv-sdk";
+import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 import { Namespace } from "argparse";
 
 export class BaseAction {

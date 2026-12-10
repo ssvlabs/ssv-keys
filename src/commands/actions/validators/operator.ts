@@ -1,5 +1,5 @@
 import { util, pki } from "node-forge";
-import { OperatorPublicKeyError } from "@ssv-labs/ssv-sdk";
+import { OperatorPublicKeyError } from "@ssv-labs/ssv-sdk/keys";
 
 export const operatorPublicKeyValidator = (publicKey: string): boolean => {
   publicKey = publicKey.trim();

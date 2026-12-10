@@ -112,7 +112,22 @@ export class BaseCommand extends ArgumentParser {
     const parser = new ArgumentParser();
     const [, args] = parser.parse_known_args();
     const parsedArgs: Record<string, any> = {};
+    // Values of arguments that check their pre-filled form, exactly as written.
+    const rawPrefills = new Map<any, Array<string | undefined>>();
     for (const arg of args) {
+      const separator = arg.indexOf("=");
+      const flag = separator === -1 ? arg : arg.slice(0, separator);
+      const checked = actionArguments.find(
+        (argument: any) =>
+          (flag === argument.arg1 || flag === argument.arg2) &&
+          argument.interactive?.validatePrefill
+      );
+      if (checked) {
+        rawPrefills.set(checked, [
+          ...(rawPrefills.get(checked) || []),
+          separator === -1 ? undefined : arg.slice(separator + 1),
+        ]);
+      }
       const argData = arg.split("=");
       // Find short arg1 and replace with long arg2
       for (const argument of actionArguments) {
@@ -123,6 +138,11 @@ export class BaseCommand extends ArgumentParser {
       }
       const argumentName = this.sanitizeArgument(argData[0]);
       parsedArgs[argumentName] = String(argData[1]).trim();
+    }
+    // Refuse a pre-filled value before any prompt, instead of substituting
+    // another value or asking for one.
+    for (const [argument, rawValues] of rawPrefills) {
+      argument.interactive.validatePrefill(rawValues);
     }
     parsedArgs["action"] = selectedAction;
     prompts.override(parsedArgs);
@@ -212,7 +232,12 @@ export class BaseCommand extends ArgumentParser {
       if (!isRepeatable) {
         multi[promptOptions.name] = multi[promptOptions.name] || [];
         multi[promptOptions.name].push(
-          await this.ask(promptOptions, extraOptions)
+          // A required prompt that is aborted ends the run.
+          await this.ask(
+            promptOptions,
+            extraOptions,
+            !!argument.interactive?.required
+          )
         );
       }
       let repeatCount = 0;

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import moment from 'moment';
 import { promises as fsp } from 'fs';
-import { SSVKeysException } from "@ssv-labs/ssv-sdk";
+import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 
 /**
  * Read file contents and return json data from it.

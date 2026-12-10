@@ -5,3 +5,4 @@ export { default as ownerAddressArgument } from './owner-address';
 export { default as keystorePasswordArgument } from './password';
 export { default as outputFolderArgument } from './output-folder';
 export { default as operatorPublicKeysArgument } from './operator-public-keys';
+export { default as networkArgument } from './network';
