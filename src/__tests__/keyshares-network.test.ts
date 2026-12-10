@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import prompts from "prompts";
 
 import networkArgument, {
   NETWORK_BINDING,
@@ -16,6 +17,13 @@ import networkArgument, {
   parseNetworkSelection,
 } from "../commands/actions/arguments/network";
 import { KeySharesAction } from "../commands/actions/KeySharesAction";
+import { SSVKeysCommand } from "../commands/SSVKeysCommand";
+import {
+  OWNER_NONCE_REFUSAL,
+  parseOperatorId,
+  parseOperatorIdList,
+  parseOwnerNonce,
+} from "../commands/actions/validators/whole-number";
 
 const FIXED_MESSAGES = [
   NETWORK_REFUSAL,
@@ -254,6 +262,254 @@ describe("network argument", () => {
     expect(names.indexOf("-nw --network")).toBeLessThan(
       names.indexOf("-ps --password")
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Owner nonce and operator ID values, in every mode
+// ---------------------------------------------------------------------------
+
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+
+describe("owner nonce value", () => {
+  it("accepts every form Number reads as a nonnegative safe integer", () => {
+    const accepted: Array<[string, number]> = [
+      ["0", 0],
+      ["29", 29],
+      ["0029", 29],
+      ["+29", 29],
+      ["1e3", 1000],
+      ["0x10", 16],
+      [" 29 ", 29],
+      ["65536", 65536],
+      [String(MAX_SAFE), MAX_SAFE],
+    ];
+    for (const [raw, nonce] of accepted) {
+      expect(parseOwnerNonce(raw), raw).toBe(nonce);
+    }
+  });
+
+  it("refuses empty, blank, fractional, negative, non-finite and unsafe values", () => {
+    for (const raw of [
+      "",
+      " ",
+      "\t",
+      "-1",
+      "-29",
+      "0.25",
+      "1.5",
+      "NaN",
+      "Infinity",
+      "-Infinity",
+      String(MAX_SAFE + 1),
+      "1e16",
+      "abc",
+      "29x",
+      "1_000",
+      undefined,
+      null,
+      29,
+    ]) {
+      expect(() => parseOwnerNonce(raw), String(raw)).toThrow(
+        OWNER_NONCE_REFUSAL
+      );
+    }
+  });
+});
+
+describe("operator ID value", () => {
+  it("accepts positive whole numbers written in decimal digits", () => {
+    expect(parseOperatorId("2847", 0)).toBe(2847);
+    expect(parseOperatorId(" 2847 ", 0)).toBe(2847);
+    expect(parseOperatorId(String(MAX_SAFE), 0)).toBe(MAX_SAFE);
+    expect(parseOperatorIdList("1007,1002,1013,1001")).toEqual([
+      1007, 1002, 1013, 1001,
+    ]);
+  });
+
+  it("refuses any other written form before converting it", () => {
+    for (const raw of [
+      "2847x",
+      "2.847e3",
+      "2847.00000000000001",
+      "2847.5",
+      "2847.0",
+      "02847",
+      "0",
+      "-4",
+      "+4",
+      "0x10",
+      "1e3",
+      "",
+      " ",
+      String(MAX_SAFE + 1),
+      String(MAX_SAFE + 2),
+    ]) {
+      expect(() => parseOperatorId(raw, 2), raw).toThrow(
+        "Invalid operator ID at position 2"
+      );
+    }
+    expect(() => parseOperatorIdList("1007,1002,1007,1001")).toThrow(
+      "Duplicate operator ID at position 2"
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Pre-filled interactive arguments: read exactly as the command line gives them
+// ---------------------------------------------------------------------------
+
+describe("pre-filled arguments", () => {
+  const SENTINEL = "zq-sentinel-zq";
+  // One valid value per registered argument, each with "=" or spaces inside.
+  const SAMPLES: Record<string, string> = {
+    "--network": "hoodi-stage",
+    "--keystore": "/keystores/a=b.json",
+    "--password": " pass=word== ",
+    "--operator-ids": "1007,1002,1013,1001",
+    "--operator-keys": "QUJD==,REVG=,R0hJ,SktM",
+    "--output-folder": "/out=put/",
+    "--owner-address": "0x81592c3DE184A3E2c0DCB5a261BC107Bfa91f494",
+    "--owner-nonce": "0x10",
+  };
+  const OTHER: Record<string, string> = {
+    "--network": "hoodi",
+    "--keystore": "/keystores/other.json",
+    "--password": "other",
+    "--operator-ids": "1,2,3,4",
+    "--operator-keys": "a,b,c,d",
+    "--output-folder": "/other/",
+    "--owner-address": "0xe04EbF69b87DB5cDA943d0f50d9B2426BE12D1fb",
+    "--owner-nonce": "7",
+  };
+  const args: any[] = KeySharesAction.options.arguments;
+  const key = (arg2: string) => arg2.slice(2).replace(/-/g, "_");
+
+  const prefill = (tokens: string[]): Record<string, any> => {
+    const saved = process.argv;
+    process.argv = [saved[0], "cli-interactive.js", ...tokens];
+    try {
+      return new SSVKeysCommand(true).prefillFromArguments("shares");
+    } finally {
+      process.argv = saved;
+    }
+  };
+  const refused = (tokens: string[]): string => {
+    try {
+      prefill(tokens);
+    } catch (error: any) {
+      return String(error?.message);
+    }
+    throw new Error(`accepted: ${JSON.stringify(tokens)}`);
+  };
+
+  it("has a sample for every registered argument", () => {
+    expect(args.map((argument) => argument.arg2).sort()).toEqual(
+      Object.keys(SAMPLES).sort()
+    );
+  });
+
+  it("keeps every value exactly as written after the first '=', in both forms", () => {
+    for (const argument of args) {
+      for (const flag of [argument.arg1, argument.arg2]) {
+        const value = SAMPLES[argument.arg2];
+        expect(prefill([`${flag}=${value}`])[key(argument.arg2)], flag).toBe(
+          value
+        );
+      }
+    }
+    const all = prefill(args.map((a) => `${a.arg2}=${SAMPLES[a.arg2]}`));
+    for (const argument of args) {
+      expect(all[key(argument.arg2)]).toBe(SAMPLES[argument.arg2]);
+    }
+  });
+
+  it("refuses malformed or unrecognized names, alone or next to a valid one, without reading their value", () => {
+    for (const argument of args) {
+      const { arg1, arg2 } = argument;
+      const variants = [
+        `${arg2} =${SENTINEL}`,
+        `${arg2}\t=${SENTINEL}`,
+        ` ${arg2}=${SENTINEL}`,
+        `${arg2.toUpperCase()}=${SENTINEL}`,
+        `${arg1.toUpperCase()}=${SENTINEL}`,
+        `-- ${arg2.slice(2)}=${SENTINEL}`,
+        `-${arg2}=${SENTINEL}`,
+        `${arg2}-=${SENTINEL}`,
+        `${arg2.slice(1)}=${SENTINEL}`,
+        `${arg1} =${SENTINEL}`,
+      ];
+      const underscored = `--${arg2.slice(2).replace(/-/g, "_")}`;
+      if (underscored !== arg2) variants.push(`${underscored}=${SENTINEL}`);
+      for (const token of variants) {
+        const valid = `${arg2}=${SAMPLES[arg2]}`;
+        for (const tokens of [[token], [valid, token], [token, valid]]) {
+          const message = refused(tokens);
+          expect(message, JSON.stringify(tokens)).not.toContain(SENTINEL);
+        }
+      }
+    }
+    for (const tokens of [["extra"], [SENTINEL], ["--", SENTINEL], ["shares"]]) {
+      expect(refused(tokens)).not.toContain(SENTINEL);
+    }
+  });
+
+  it("refuses a flag without a value in both forms", () => {
+    for (const argument of args) {
+      for (const flag of [argument.arg1, argument.arg2]) {
+        refused([flag]);
+        refused([flag, SAMPLES[argument.arg2]]);
+      }
+    }
+  });
+
+  it("refuses a flag given again with a different value", () => {
+    for (const argument of args) {
+      const { arg1, arg2 } = argument;
+      refused([`${arg2}=${SAMPLES[arg2]}`, `${arg1}=${OTHER[arg2]}`]);
+      refused([`${arg1}=${OTHER[arg2]}`, `${arg2}=${SAMPLES[arg2]}`]);
+      refused([`${arg2}=${SAMPLES[arg2]}`, `${arg2}=${OTHER[arg2]}`]);
+      const same = [`${arg2}=${SAMPLES[arg2]}`, `${arg1}=${SAMPLES[arg2]}`];
+      if (arg2 === "--network") {
+        expect(refused(same)).toBe(NETWORK_REPEATED);
+      } else {
+        expect(prefill(same)[key(arg2)]).toBe(SAMPLES[arg2]);
+      }
+    }
+  });
+
+  it("checks owner nonce and operator IDs as written, before any conversion", () => {
+    for (const raw of ["29", "0029", "+29", "1e3", "0x10", String(MAX_SAFE)]) {
+      expect(prefill([`--owner-nonce=${raw}`]).owner_nonce).toBe(raw);
+      expect(prefill([`-on=${raw}`]).owner_nonce).toBe(raw);
+    }
+    for (const raw of ["", " ", "-1", "0.25", "Infinity", "NaN", String(MAX_SAFE + 1)]) {
+      expect(refused([`--owner-nonce=${raw}`])).toBe(OWNER_NONCE_REFUSAL);
+    }
+    for (const raw of ["2847x", "2.847e3", "2847.00000000000001", "02847", "0", "-4", ""]) {
+      expect(refused([`--operator-ids=${raw},1002,1013,1001`])).toContain(
+        "Invalid operator ID at position 0"
+      );
+      expect(refused([`-oids=1007,${raw},1013,1001`])).toContain(
+        "Invalid operator ID at position 1"
+      );
+    }
+    expect(refused(["--operator-ids=1007,1002,1007,1001"])).toContain(
+      "Duplicate operator ID at position 2"
+    );
+  });
+
+  it("passes each pre-filled operator ID to its prompt as the number written", () => {
+    const command = new SSVKeysCommand(true);
+    const values = prefill(["--operator-ids=1007, 1002,1013,9007199254740991"]);
+    const ids = args.find((a) => a.arg2 === "--operator-ids");
+    const prompt = command.getPromptOptions(ids);
+    const seen: unknown[] = [];
+    for (let index = 0; index < 4; index++) {
+      command.prefillFromArrayData(index, ids, prompt, values);
+      seen.push((prompts as any)._override?.operator_ids);
+    }
+    expect(seen).toEqual([1007, 1002, 1013, MAX_SAFE]);
   });
 });
 
