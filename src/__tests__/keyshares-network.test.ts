@@ -11,6 +11,7 @@ import networkArgument, {
   NETWORK_MISSING_VALUE,
   NETWORK_REFUSAL,
   NETWORK_REPEATED,
+  NETWORK_ABBREVIATED,
   NetworkSelectionError,
   SUPPORTED_NETWORKS,
   parseNetwork,
@@ -18,6 +19,16 @@ import networkArgument, {
 } from "../commands/actions/arguments/network";
 import { KeySharesAction } from "../commands/actions/KeySharesAction";
 import { SSVKeysCommand } from "../commands/SSVKeysCommand";
+import {
+  ARGUMENTS_REFUSAL,
+  abbreviates,
+  pairedCountsRefusal,
+  publicParserError,
+} from "../commands/BaseCommand";
+import {
+  operatorIdsArgument,
+  ownerNonceArgument,
+} from "../commands/actions/arguments";
 import {
   OWNER_NONCE_REFUSAL,
   parseOperatorId,
@@ -322,6 +333,9 @@ describe("operator ID value", () => {
     expect(parseOperatorId("2847", 0)).toBe(2847);
     expect(parseOperatorId(" 2847 ", 0)).toBe(2847);
     expect(parseOperatorId(String(MAX_SAFE), 0)).toBe(MAX_SAFE);
+    // Leading zeros name the same ID, as in earlier versions.
+    expect(parseOperatorId("02847", 0)).toBe(2847);
+    expect(parseOperatorId("0001", 0)).toBe(1);
     expect(parseOperatorIdList("1007,1002,1013,1001")).toEqual([
       1007, 1002, 1013, 1001,
     ]);
@@ -334,8 +348,9 @@ describe("operator ID value", () => {
       "2847.00000000000001",
       "2847.5",
       "2847.0",
-      "02847",
       "0",
+      "00",
+      "000",
       "-4",
       "+4",
       "0x10",
@@ -486,7 +501,10 @@ describe("pre-filled arguments", () => {
     for (const raw of ["", " ", "-1", "0.25", "Infinity", "NaN", String(MAX_SAFE + 1)]) {
       expect(refused([`--owner-nonce=${raw}`])).toBe(OWNER_NONCE_REFUSAL);
     }
-    for (const raw of ["2847x", "2.847e3", "2847.00000000000001", "02847", "0", "-4", ""]) {
+    expect(prefill(["--operator-ids=02847,1002,1013,1001"]).operator_ids).toBe(
+      "02847,1002,1013,1001"
+    );
+    for (const raw of ["2847x", "2.847e3", "2847.00000000000001", "0", "00", "-4", "+4", ""]) {
       expect(refused([`--operator-ids=${raw},1002,1013,1001`])).toContain(
         "Invalid operator ID at position 0"
       );
@@ -497,6 +515,17 @@ describe("pre-filled arguments", () => {
     expect(refused(["--operator-ids=1007,1002,1007,1001"])).toContain(
       "Duplicate operator ID at position 2"
     );
+  });
+
+  it("refuses pre-filled operator IDs and keys of different counts", () => {
+    const ids4 = "1007,1002,1013,1001";
+    const keys4 = "QUJD==,REVG=,R0hJ,SktM";
+    const paired = pairedCountsRefusal(["--operator-ids", "--operator-keys"]);
+    expect(refused([`--operator-ids=${ids4}`, `--operator-keys=${keys4},TU5P`])).toBe(paired);
+    expect(refused([`-oks=${keys4},TU5P`, `-oids=${ids4}`])).toBe(paired);
+    expect(refused([`--operator-ids=${ids4},1004`, `--operator-keys=${keys4}`])).toBe(paired);
+    const both = prefill([`--operator-ids=${ids4}`, `--operator-keys=${keys4}`]);
+    expect([both.operator_ids, both.operator_keys]).toEqual([ids4, keys4]);
   });
 
   it("passes each pre-filled operator ID to its prompt as the number written", () => {
@@ -510,6 +539,94 @@ describe("pre-filled arguments", () => {
       seen.push((prompts as any)._override?.operator_ids);
     }
     expect(seen).toEqual([1007, 1002, 1013, MAX_SAFE]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Command line names and parser messages
+// ---------------------------------------------------------------------------
+
+describe("names the command line parser would complete", () => {
+  it("treats every shortened --network and -nw as an abbreviation", () => {
+    for (let length = 3; length < "--network".length; length++) {
+      const prefix = "--network".slice(0, length);
+      expect(abbreviates(prefix, "--network"), prefix).toBe(true);
+      expect(abbreviates(`${prefix}=hoodi`, "--network"), prefix).toBe(true);
+    }
+    expect(abbreviates("-n", "-nw")).toBe(true);
+  });
+
+  it("leaves exact names, other flags and other tokens alone", () => {
+    for (const token of [
+      "--network",
+      "--network=hoodi",
+      "-nw",
+      "-nw=hoodi",
+      "--",
+      "--=hoodi",
+      "--networks=hoodi",
+      "--network =hoodi",
+      "--owner-n=5",
+      "--o=5",
+      "-nwhoodi",
+      "-n=hoodi",
+      "hoodi",
+    ]) {
+      expect(
+        abbreviates(token, "--network") || abbreviates(token, "-nw"),
+        token
+      ).toBe(false);
+    }
+  });
+
+  it("is required in full only for the network", () => {
+    const strict = KeySharesAction.options.arguments
+      .filter((argument: any) => argument.abbreviationRefusal)
+      .map((argument: any) => argument.arg2);
+    expect(strict).toEqual(["--network"]);
+    expect(networkArgument.abbreviationRefusal).toBe(NETWORK_ABBREVIATED);
+    expect(NETWORK_ABBREVIATED).toContain("hoodi-stage");
+  });
+
+  it("parser errors never repeat a command line token", () => {
+    for (const message of [
+      "unrecognized arguments: --network =zq-sentinel-zq",
+      "ambiguous option: --o=zq-sentinel-zq could match --operator-ids, --operator-keys",
+      "argument -h/--help: ignored explicit argument 'zq-sentinel-zq'",
+      "argument action: invalid choice: 'zq-sentinel-zq' (choose from 'shares')",
+    ]) {
+      expect(publicParserError(message)).toBe(ARGUMENTS_REFUSAL);
+    }
+    const required = "the following arguments are required: -nw/--network";
+    expect(publicParserError(required)).toBe(required);
+  });
+});
+
+describe("typed owner nonce and operator ID", () => {
+  it("are asked as text", () => {
+    expect(ownerNonceArgument.interactive.options.type).toBe("text");
+    expect(operatorIdsArgument.interactive.options.type).toBe("text");
+  });
+
+  it("the typed owner nonce is checked by the command line rule", () => {
+    const validate = ownerNonceArgument.interactive.options.validate;
+    for (const raw of ["29", "0029", "+29", "1e3", "0x10", String(MAX_SAFE)]) {
+      expect(validate(raw), raw).toBe(true);
+    }
+    for (const raw of ["", " ", "2.9", "-29", "abc", "1e3x", String(MAX_SAFE + 1)]) {
+      expect(validate(raw), raw).toBe(OWNER_NONCE_REFUSAL);
+    }
+  });
+
+  it("the typed operator ID is checked by the command line rule", () => {
+    const validate = operatorIdsArgument.interactive.options.validate;
+    for (const raw of ["2847x", "2847.5", "2.847e3", "0", "00", "-4", "+4", "0x10", ""]) {
+      expect(validate(raw), raw).toBe("Invalid operator ID format");
+    }
+    expect(validate("0424242")).toBe(true);
+    // The leading zeros named 424242, which is now used.
+    expect(validate("424242")).toBe("This operator ID is already used");
+    expect(validate(" 535353 ")).toBe(true);
   });
 });
 
