@@ -690,9 +690,14 @@ describe("publication without hard links and leftover files", () => {
     const dir = dirFor("ssv-keys-leftover-incomplete-");
     const target = path.join(dir, "keyshares-15.json");
     const P: any = fs.promises;
-    const real = { open: P.open, unlink: P.unlink };
+    const real = { open: P.open, unlink: P.unlink, rename: P.rename };
     const { vi } = await refuseLinks(target);
-    // The final name's own write stops half way; removing the final name is refused.
+    // The final name's own write stops half way, and a rename onto the final name fails;
+    // removing the final name is refused.
+    (P.rename as any).mockImplementation(async (...args: any[]) => {
+      if (isTarget(target)(args[1])) throw failure("EIO");
+      return real.rename.apply(P, args);
+    });
     (P.open as any).mockImplementation(async (...args: any[]) => {
       const handle = await real.open.apply(P, args);
       if (isTarget(target)(args[0])) {
@@ -720,5 +725,164 @@ describe("publication without hard links and leftover files", () => {
     expect(helper.incompleteFileWarning("keyshares-15.json")).toBe(incompleteWarning("keyshares-15.json"));
     // The exit-time retry is best effort; nothing remains registered for removal once retried.
     helper.removePendingFiles();
+  });
+});
+
+describe("the final name without hard links holds no partial content", () => {
+  const ownDirs: string[] = [];
+  afterAll(() => {
+    for (const dir of ownDirs) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const dirFor = (prefix: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    ownDirs.push(dir);
+    return dir;
+  };
+  const same = (target: string) => (p: unknown) =>
+    typeof p === "string" && path.resolve(p) === path.resolve(target);
+  const failure = (code: string) => Object.assign(new Error(`injected ${code}`), { code });
+  const read = (file: string): string | null => {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return null;
+    }
+  };
+
+  it("never shows part of the file under the final name while it is written", async () => {
+    const { vi } = await import("vitest");
+    const dir = dirFor("ssv-keys-nolink-partial-");
+    const target = path.join(dir, "keyshares-21.json");
+    const data = JSON.stringify({ filler: "x".repeat(64 * 1024) });
+    const P: any = fs.promises;
+    const real = { link: P.link, open: P.open, rename: P.rename, copyFile: P.copyFile };
+    const seen: Array<string | null> = [];
+    const look = () => seen.push(read(target));
+    vi.spyOn(P, "link").mockImplementation(async (...args: any[]) => {
+      if (same(target)(args[1])) throw failure("EPERM");
+      return real.link.apply(P, args);
+    });
+    // Every write into a file is split in two, and the final name is looked at in between and
+    // around every operation.
+    vi.spyOn(P, "open").mockImplementation(async (...args: any[]) => {
+      look();
+      const handle = await real.open.apply(P, args);
+      look();
+      const whole = handle.writeFile.bind(handle);
+      handle.writeFile = async (content: any, ...rest: any[]) => {
+        const text = String(content);
+        await whole(text.slice(0, text.length / 2), ...rest);
+        look();
+        await whole(text.slice(text.length / 2), ...rest);
+        look();
+      };
+      return handle;
+    });
+    for (const name of ["rename", "copyFile"] as const) {
+      vi.spyOn(P, name).mockImplementation(async (...args: any[]) => {
+        look();
+        const result = await (real as any)[name].apply(P, args);
+        look();
+        return result;
+      });
+    }
+    try {
+      await writeFile(target, data);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(read(target)).toBe(data);
+    expect(fs.readdirSync(dir)).toEqual(["keyshares-21.json"]);
+    const partial = seen.filter((content) => content !== null && content !== "" && content !== data);
+    expect(partial.map((content) => content!.length)).toEqual([]);
+  });
+
+  it("removes its reservation of the final name when the rename onto it fails", async () => {
+    const { vi } = await import("vitest");
+    const helper: any = await import("../file.helper");
+    const dir = dirFor("ssv-keys-nolink-rename-");
+    const target = path.join(dir, "keyshares-22.json");
+    const P: any = fs.promises;
+    const real = { link: P.link, rename: P.rename };
+    let renamed = 0;
+    vi.spyOn(P, "link").mockImplementation(async (...args: any[]) => {
+      if (same(target)(args[1])) throw failure("EPERM");
+      return real.link.apply(P, args);
+    });
+    vi.spyOn(P, "rename").mockImplementation(async (...args: any[]) => {
+      if (same(target)(args[1])) {
+        renamed++;
+        throw failure("EIO");
+      }
+      return real.rename.apply(P, args);
+    });
+    let error: any;
+    try {
+      await writeFile(target, "complete content").catch((e) => (error = e));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(renamed).toBe(1);
+    expect(error?.message).toBe(OUTPUT_WRITE_FAILED);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(helper.takeLeftovers()).toEqual({ temporary: [], incomplete: [] });
+  });
+
+  it("never replaces a file another writer creates just before the hard link", async () => {
+    const { vi } = await import("vitest");
+    const dir = dirFor("ssv-keys-link-race-");
+    const target = path.join(dir, "keyshares-23.json");
+    const P: any = fs.promises;
+    const realLink = P.link;
+    vi.spyOn(P, "link").mockImplementation(async (...args: any[]) => {
+      if (same(target)(args[1])) fs.writeFileSync(target, "prior complete file", { flag: "wx" });
+      return realLink.apply(P, args);
+    });
+    let error: any;
+    try {
+      await writeFile(target, "new content").catch((e) => (error = e));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(error?.message).toBe(OUTPUT_FILE_EXISTS);
+    expect(fs.readFileSync(target, "utf8")).toBe("prior complete file");
+    expect(fs.readdirSync(dir)).toEqual(["keyshares-23.json"]);
+  });
+
+  it("records the file as written the moment the final name holds it, on either path", async () => {
+    const { vi } = await import("vitest");
+    const helper: any = await import("../file.helper");
+    for (const linkFree of [false, true]) {
+      const dir = dirFor("ssv-keys-published-");
+      const target = path.join(dir, `keyshares-${linkFree ? 25 : 24}.json`);
+      const P: any = fs.promises;
+      const real = { link: P.link, rename: P.rename, unlink: P.unlink };
+      // Whether the final name holds the complete file, and what was recorded, at the first
+      // operation after publication.
+      let atNext: { complete: boolean; recorded: unknown } | undefined;
+      const next = () => {
+        if (atNext === undefined && read(target) === "complete content") {
+          atNext = { complete: true, recorded: helper.publishedFile() };
+        }
+      };
+      vi.spyOn(P, "link").mockImplementation(async (...args: any[]) => {
+        if (linkFree && same(target)(args[1])) throw failure("EPERM");
+        return real.link.apply(P, args);
+      });
+      vi.spyOn(P, "rename").mockImplementation(async (...args: any[]) => real.rename.apply(P, args));
+      vi.spyOn(P, "unlink").mockImplementation(async (...args: any[]) => {
+        next();
+        return real.unlink.apply(P, args);
+      });
+      try {
+        await writeFile(target, "complete content");
+      } finally {
+        vi.restoreAllMocks();
+      }
+      next();
+      expect(read(target)).toBe("complete content");
+      expect(helper.publishedFile()).toBe(target);
+      expect(atNext?.recorded).toBe(target);
+    }
   });
 });
