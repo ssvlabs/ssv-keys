@@ -465,3 +465,260 @@ describe("built command line completion", () => {
     expectNoFileFailure(result, home);
   }, 60_000);
 });
+
+describe("shown error text is a known fixed message", () => {
+  it("passes on the tool's and the SDK's fixed refusals", async () => {
+    const network = await import("../commands/actions/arguments/network");
+    const numbers = await import("../commands/actions/validators/whole-number");
+    const base = await import("../commands/BaseCommand");
+    const shown = [
+      network.NETWORK_REFUSAL,
+      network.NETWORK_MAINNET_REFUSAL,
+      network.NETWORK_MISSING_VALUE,
+      network.NETWORK_REPEATED,
+      numbers.OWNER_NONCE_REFUSAL,
+      base.PROMPT_CANCELLED,
+      base.pairedCountsRefusal(["--operator-ids", "--operator-keys"]),
+      "Invalid operator ID at position 3: operator IDs must be positive whole numbers",
+      "Duplicate operator ID at position 2: each operator ID can be used once",
+      "The argument --owner-nonce has no value. Give it as --owner-nonce=value, with \"=\" between the name and the value.",
+      "The owner nonce of the last of 2 keystore files would exceed 9007199254740991. Use fewer keystore files or check the owner nonce.",
+      "Share creation failed at the operators step: operator 5 key is not a valid RSA public key",
+      OUTPUT_WRITE_FAILED,
+      OUTPUT_FILE_EXISTS,
+    ];
+    for (const message of shown) {
+      expect(publicErrorMessage(new SSVKeysException(message))).toBe(message);
+    }
+  });
+
+  it("replaces a short secret or raw token inside an SDK exception", () => {
+    const token = crypto.randomBytes(16).toString("hex");
+    const cases = [
+      `Invalid password ${password}`,
+      `Invalid password ${wrongPassword}`,
+      `Invalid share key ${token}`,
+      `The argument ${password} has no value. Give it as ${password}=value, with "=" between the name and the value.`,
+      `Invalid operator ID at position ${token}: operator IDs must be positive whole numbers`,
+      `Share creation failed at the operators step: operator ${wrongPassword} key is not a valid RSA public key`,
+    ];
+    for (const message of cases) {
+      const shown = publicErrorMessage(new SSVKeysException(message));
+      expect(shown).toBe(UNEXPECTED_ERROR);
+      expect(shown).not.toContain(password);
+      expect(shown).not.toContain(token);
+    }
+  });
+});
+
+describe("operator key decoder failure", () => {
+  it("prints nothing and refuses with the fixed message", async () => {
+    const { vi } = await import("vitest");
+    const { operatorPublicKeyValidator } = await import("../commands/actions/validators/operator");
+    const canary = `decoder-canary-${crypto.randomBytes(6).toString("hex")}`;
+    // A key value that the base64 decoder cannot read: the decoder throws an
+    // error carrying a canary and a path.
+    const key: any = {
+      length: 120,
+      trim: () => key,
+      startsWith: () => false,
+      replace: () => {
+        throw new Error(`${canary} ${path.join(os.homedir(), "x")}`);
+      },
+    };
+    const printed = ["log", "info", "warn", "error", "debug", "trace"].map((name) =>
+      vi.spyOn(console as any, name).mockImplementation(() => undefined)
+    );
+    const write = vi.spyOn(process.stdout, "write");
+    const writeErr = vi.spyOn(process.stderr, "write");
+    try {
+      expect(() => operatorPublicKeyValidator(key)).toThrow(
+        "Failed to decode the operator public key. Ensure it's correctly base64 encoded."
+      );
+      for (const spy of printed) expect(spy).not.toHaveBeenCalled();
+      for (const spy of [write, writeErr]) {
+        expect(spy.mock.calls.map((c) => String(c[0])).join("")).not.toContain(canary);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe("publication without hard links and leftover files", () => {
+  const ownDirs: string[] = [];
+  const dirFor = (prefix: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    ownDirs.push(dir);
+    return dir;
+  };
+  const isTemp = (p: unknown) => typeof p === "string" && p.endsWith(".tmp");
+  const isTarget = (target: string) => (p: unknown) =>
+    typeof p === "string" && path.resolve(p) === path.resolve(target);
+  const failure = (code: string) =>
+    Object.assign(new Error(`injected ${code}`), { code });
+  const temporaryWarning = (name: string) =>
+    `The temporary file ${name} could not be removed from the output folder. It can be deleted.`;
+  const incompleteWarning = (name: string) =>
+    `The incomplete file ${name} could not be removed from the output folder. Delete it; do not use it.`;
+
+  afterAll(() => {
+    for (const dir of ownDirs) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // The volume refuses hard links; optionally another writer creates the final name just before
+  // this process first creates or replaces it.
+  const refuseLinks = async (target: string, collide?: string) => {
+    const { vi } = await import("vitest");
+    const P: any = fs.promises;
+    const real = { link: P.link, rename: P.rename, copyFile: P.copyFile, open: P.open, writeFile: P.writeFile };
+    let refused = false;
+    let collided = false;
+    const before = (dest: unknown) => {
+      if (collide !== undefined && refused && !collided && isTarget(target)(dest)) {
+        collided = true;
+        fs.writeFileSync(target, collide, { flag: "wx" });
+      }
+    };
+    vi.spyOn(P, "link").mockImplementation(async (...args: any[]) => {
+      if (isTarget(target)(args[1])) {
+        refused = true;
+        throw failure("EPERM");
+      }
+      return real.link.apply(P, args);
+    });
+    for (const name of ["rename", "copyFile"] as const) {
+      vi.spyOn(P, name).mockImplementation(async (...args: any[]) => {
+        before(args[1]);
+        return (real as any)[name].apply(P, args);
+      });
+    }
+    for (const name of ["open", "writeFile"] as const) {
+      vi.spyOn(P, name).mockImplementation(async (...args: any[]) => {
+        before(args[0]);
+        return (real as any)[name].apply(P, args);
+      });
+    }
+    return { vi, collided: () => collided, refused: () => refused };
+  };
+
+  it("writes one complete file when the volume refuses hard links", async () => {
+    const dir = dirFor("ssv-keys-nolink-");
+    const target = path.join(dir, "keyshares-11.json");
+    const { vi, refused } = await refuseLinks(target);
+    try {
+      await writeFile(target, "complete content");
+      expect(refused()).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fs.readFileSync(target, "utf8")).toBe("complete content");
+    expect(fs.readdirSync(dir)).toEqual(["keyshares-11.json"]);
+  });
+
+  it("never replaces a file another writer creates while the fallback publishes", async () => {
+    const dir = dirFor("ssv-keys-nolink-race-");
+    const target = path.join(dir, "keyshares-12.json");
+    const { vi, collided } = await refuseLinks(target, "prior complete file");
+    let error: any;
+    try {
+      await writeFile(target, "new content").catch((e) => (error = e));
+      expect(collided()).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fs.readFileSync(target, "utf8")).toBe("prior complete file");
+    expect(error?.message).toBe(OUTPUT_FILE_EXISTS);
+    expect(fs.readdirSync(dir)).toEqual(["keyshares-12.json"]);
+  });
+
+  it("reports a temporary file it could not remove after publishing (exit 0 case)", async () => {
+    const helper: any = await import("../file.helper");
+    const { vi } = await import("vitest");
+    const dir = dirFor("ssv-keys-leftover-");
+    const target = path.join(dir, "keyshares-13.json");
+    const P: any = fs.promises;
+    const realUnlink = P.unlink;
+    vi.spyOn(P, "unlink").mockImplementation(async (...args: any[]) => {
+      if (isTemp(args[0])) throw failure("EACCES");
+      return realUnlink.apply(P, args);
+    });
+    try {
+      await writeFile(target, "complete content");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fs.readFileSync(target, "utf8")).toBe("complete content");
+    const temps = fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"));
+    expect(temps).toHaveLength(1);
+    expect(helper.takeLeftovers()).toEqual({ temporary: [temps[0]], incomplete: [] });
+    expect(helper.temporaryFileWarning(temps[0])).toBe(temporaryWarning(temps[0]));
+    expect(helper.temporaryFileWarning(temps[0])).not.toContain(dir);
+    helper.removePendingFiles();
+  });
+
+  it("reports a temporary file it could not remove after a failed write", async () => {
+    const helper: any = await import("../file.helper");
+    const { vi } = await import("vitest");
+    const dir = dirFor("ssv-keys-leftover-failed-");
+    const target = path.join(dir, "keyshares-14.json");
+    const P: any = fs.promises;
+    const real = { unlink: P.unlink, link: P.link };
+    vi.spyOn(P, "unlink").mockImplementation(async (...args: any[]) => {
+      if (isTemp(args[0])) throw failure("EACCES");
+      return real.unlink.apply(P, args);
+    });
+    vi.spyOn(P, "link").mockImplementation(async () => {
+      throw failure("EIO");
+    });
+    let error: any;
+    try {
+      await writeFile(target, "content").catch((e) => (error = e));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(error?.message).toBe(OUTPUT_WRITE_FAILED);
+    expect(fs.existsSync(target)).toBe(false);
+    const temps = fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"));
+    expect(temps).toHaveLength(1);
+    expect(helper.takeLeftovers()).toEqual({ temporary: [temps[0]], incomplete: [] });
+    helper.removePendingFiles();
+  });
+
+  it("reports an incomplete file it could not remove after the fallback write failed", async () => {
+    const helper: any = await import("../file.helper");
+    const dir = dirFor("ssv-keys-leftover-incomplete-");
+    const target = path.join(dir, "keyshares-15.json");
+    const P: any = fs.promises;
+    const real = { open: P.open, unlink: P.unlink };
+    const { vi } = await refuseLinks(target);
+    // The final name's own write stops half way; removing the final name is refused.
+    (P.open as any).mockImplementation(async (...args: any[]) => {
+      const handle = await real.open.apply(P, args);
+      if (isTarget(target)(args[0])) {
+        handle.writeFile = async (data: any) => {
+          await fs.promises.appendFile(target, String(data).slice(0, 4));
+          throw failure("EIO");
+        };
+        handle.write = handle.writeFile;
+      }
+      return handle;
+    });
+    vi.spyOn(P, "unlink").mockImplementation(async (...args: any[]) => {
+      if (isTarget(target)(args[0])) throw failure("EACCES");
+      return real.unlink.apply(P, args);
+    });
+    let error: any;
+    try {
+      await writeFile(target, "complete content").catch((e) => (error = e));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(error?.message).toBe(OUTPUT_WRITE_FAILED);
+    expect(fs.readdirSync(dir)).toEqual(["keyshares-15.json"]);
+    expect(helper.takeLeftovers()).toEqual({ temporary: [], incomplete: ["keyshares-15.json"] });
+    expect(helper.incompleteFileWarning("keyshares-15.json")).toBe(incompleteWarning("keyshares-15.json"));
+    // The exit-time retry is best effort; nothing remains registered for removal once retried.
+    helper.removePendingFiles();
+  });
+});
