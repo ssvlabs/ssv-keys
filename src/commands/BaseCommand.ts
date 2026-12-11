@@ -61,6 +61,17 @@ const isPaired = (argument: any): boolean =>
 export const pairedCountsRefusal = (names: string[]): string =>
   `The values of ${names.join(" and ")} must have the same count, one of each for every operator.`;
 
+export const PROMPT_CANCELLED = "Cancelled before every value was given.";
+
+/**
+ * A prompt was cancelled (Ctrl+C or Escape): the run ends there, with no file.
+ */
+export class PromptCancelledError extends SSVKeysException {
+  constructor() {
+    super(PROMPT_CANCELLED);
+  }
+}
+
 export class BaseCommand extends ArgumentParser {
   /**
    * List of all supported command actions.
@@ -269,13 +280,17 @@ export class BaseCommand extends ArgumentParser {
   ): Promise<any> {
     let response: Record<string, any> = {};
     response = await prompts(promptOptions, extraOptions);
-    while (required && !response[promptOptions.name]) {
+    for (;;) {
+      // A cancelled prompt returns no answer at all; any prompt that is
+      // cancelled ends the run.
       if (Object.keys(response).indexOf(promptOptions.name) === -1) {
-        process.exit(1);
+        throw new PromptCancelledError();
+      }
+      if (!required || response[promptOptions.name]) {
+        return response[promptOptions.name];
       }
       response = await prompts(promptOptions, extraOptions);
     }
-    return response[promptOptions.name];
   }
 
   /**
@@ -286,7 +301,7 @@ export class BaseCommand extends ArgumentParser {
     // Ask for action
     const selectedAction = await this.askAction();
     if (!selectedAction) {
-      process.exit(1);
+      throw new PromptCancelledError();
     }
     const preFilledValues = this.prefillFromArguments(selectedAction, true);
     process.argv.push(selectedAction);
@@ -395,14 +410,15 @@ export class BaseCommand extends ArgumentParser {
             preFilledValues
           )
         ) {
-          isRepeatable = (
-            await prompts({
+          isRepeatable = await this.ask(
+            {
               type: "confirm",
               name: "value",
               message: argument.interactive?.repeat,
               initial: true,
-            })
-          ).value;
+            },
+            {}
+          );
         }
         repeatCount++;
       }
