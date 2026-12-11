@@ -12,6 +12,8 @@ export const OUTPUT_FILE_EXISTS =
   'A keyshares file with the same name is already in the output folder. Run the command again.';
 export const KEYSTORE_PATH_UNREADABLE =
   'Could not read the keystore path. Check that the file or folder exists and can be read.';
+export const KEYSTORE_FOLDER_EMPTY =
+  'No keystore files detected. Please provide a folder with correct keystore files and try again.';
 
 /**
  * Read file contents and return json data from it.
@@ -24,33 +26,115 @@ export const readFile = async (filePath: string, json=true): Promise<any> => {
   });
 }
 
-// Temporary files of writes still in progress, removed if the process ends first.
-const pendingFiles = new Set<string>();
+// A file this process created and must remove: a temporary copy, or a final
+// name whose content is not complete.
+type OwnFile = 'temporary' | 'incomplete';
 
 /**
- * Remove the temporary file of any write that did not finish. Synchronous, so it
- * can run while the process exits.
+ * The fixed warnings for a file this process created and could not remove.
+ * They name the file by its name only, never its folder.
+ */
+export const temporaryFileWarning = (name: string): string =>
+  `The temporary file ${name} could not be removed from the output folder. It can be deleted.`;
+export const incompleteFileWarning = (name: string): string =>
+  `The incomplete file ${name} could not be removed from the output folder. Delete it; do not use it.`;
+
+// Files still to be removed, also when the process ends first.
+const pendingFiles = new Map<string, OwnFile>();
+// Files that could not be removed, not yet reported; and every file ever
+// recorded, so that each is reported once.
+let leftovers: Array<{ file: string; kind: OwnFile }> = [];
+const recorded = new Set<string>();
+
+const recordLeftover = (file: string, kind: OwnFile): void => {
+  if (recorded.has(file)) return;
+  recorded.add(file);
+  leftovers.push({ file, kind });
+};
+
+/**
+ * The names of the files this process could not remove since the last call,
+ * so that none is left without a warning.
+ */
+export const takeLeftovers = (): { temporary: string[]; incomplete: string[] } => {
+  const taken = leftovers;
+  leftovers = [];
+  const names = (kind: OwnFile) =>
+    taken.filter((item) => item.kind === kind).map((item) => path.basename(item.file));
+  return { temporary: names('temporary'), incomplete: names('incomplete') };
+};
+
+/**
+ * Remove every file still to be removed. Synchronous, so it can run while the
+ * process exits. A file that cannot be removed is recorded for its warning.
  */
 export const removePendingFiles = (): void => {
-  for (const file of pendingFiles) {
+  for (const [file, kind] of pendingFiles) {
     try {
       fs.unlinkSync(file);
-    } catch {
-      // Already gone.
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') recordLeftover(file, kind);
     }
     pendingFiles.delete(file);
   }
 };
 
+// Remove a file this process created. One that cannot be removed is recorded
+// for its warning and tried again when the process exits.
+const removeOwn = async (file: string): Promise<void> => {
+  try {
+    await fsp.unlink(file);
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT') {
+      recordLeftover(file, pendingFiles.get(file) ?? 'temporary');
+      return;
+    }
+  }
+  pendingFiles.delete(file);
+};
+
 // Errors that mean the filesystem has no hard links; the file is then
-// renamed into place instead.
+// written under its final name with an exclusive create instead.
 const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK']);
 
 /**
- * Give the complete temporary file its final name, never replacing a file that
- * already has that name.
+ * Write the complete content under the final name, created exclusively: the
+ * create fails if any file has that name, including one created at the same
+ * moment, so no existing file is ever replaced. If the write fails, the file
+ * this call created is removed.
  */
-const publish = async (temporary: string, filePath: string): Promise<void> => {
+const writeNew = async (filePath: string, data: string): Promise<void> => {
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await fsp.open(filePath, 'wx');
+  } catch (error: any) {
+    // Nothing was created under the final name.
+    if (error?.code === 'EEXIST') {
+      throw new SSVKeysException(OUTPUT_FILE_EXISTS);
+    }
+    throw error;
+  }
+  // The final name is this process's own only from here on, so only from here
+  // on may it be removed (also when the process ends first).
+  pendingFiles.set(filePath, 'incomplete');
+  try {
+    await handle.writeFile(data, { encoding: 'utf-8' });
+    await handle.sync();
+    await handle.close();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await removeOwn(filePath);
+    throw error;
+  }
+  pendingFiles.delete(filePath);
+};
+
+/**
+ * Give the complete content its final name, never replacing a file that
+ * already has that name: a hard link to the complete temporary file, or, where
+ * the filesystem has no hard links, an exclusive create of the final name.
+ */
+const publish = async (temporary: string, filePath: string, data: string): Promise<void> => {
   try {
     await fsp.link(temporary, filePath);
   } catch (error: any) {
@@ -60,27 +144,16 @@ const publish = async (temporary: string, filePath: string): Promise<void> => {
     if (!NO_HARD_LINKS.has(error?.code)) {
       throw error;
     }
-    if (fs.existsSync(filePath)) {
-      throw new SSVKeysException(OUTPUT_FILE_EXISTS);
-    }
-    await fsp.rename(temporary, filePath);
-    pendingFiles.delete(temporary);
-    return;
+    await writeNew(filePath, data);
   }
-  // The final name now holds the complete file; the temporary name goes. If
-  // that fails it is removed when the process exits.
-  await fsp.unlink(temporary).then(
-    () => pendingFiles.delete(temporary),
-    () => undefined
-  );
 };
 
 /**
  * Write file contents. The content goes to a temporary file in the same folder,
- * is flushed to disk, and only then gets its final name, so the file never
- * exists under that name with partial content and an existing file is never
- * replaced. Resolves only once the complete file is in place; on failure no
- * file is left under either name.
+ * is flushed to disk, and only then gets its final name, so an existing file is
+ * never replaced. Resolves only once the complete file is in place. A file this
+ * call created and could not remove is recorded for its warning (see
+ * takeLeftovers).
  * @param filePath
  * @param data
  */
@@ -89,24 +162,31 @@ export const writeFile = async (filePath: string, data: string): Promise<void> =
     path.dirname(filePath),
     `.${path.basename(filePath)}.${randomBytes(6).toString('hex')}.tmp`
   );
-  pendingFiles.add(temporary);
+  pendingFiles.set(temporary, 'temporary');
   let handle: fs.promises.FileHandle | undefined;
+  let created = false;
   try {
     handle = await fsp.open(temporary, 'wx');
+    created = true;
     await handle.writeFile(data, { encoding: 'utf-8' });
     await handle.sync();
     await handle.close();
     handle = undefined;
-    await publish(temporary, filePath);
+    await publish(temporary, filePath, data);
   } catch (error) {
     await handle?.close().catch(() => undefined);
-    await fsp.unlink(temporary).catch(() => undefined);
-    pendingFiles.delete(temporary);
+    if (created) {
+      await removeOwn(temporary);
+    } else {
+      pendingFiles.delete(temporary);
+    }
     if (error instanceof SSVKeysException) {
       throw error;
     }
     throw new SSVKeysException(OUTPUT_WRITE_FAILED);
   }
+  // The final name holds the complete file; the temporary copy goes.
+  await removeOwn(temporary);
 }
 
 /**
@@ -155,7 +235,7 @@ export const getKeyStoreFiles = async (keystorePath: string): Promise<KeyStoreFi
     }
 
     if (files.length === 0) {
-      throw new SSVKeysException('No keystore files detected. Please provide a folder with correct keystore files and try again.');
+      throw new SSVKeysException(KEYSTORE_FOLDER_EMPTY);
     }
   } catch (error: any) {
     if (error.code === 'ENOTDIR') {
