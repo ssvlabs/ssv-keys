@@ -1,4 +1,5 @@
 import fs from "fs";
+import path from "path";
 import colors from "colors/safe";
 import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 import pkg from "../package.json";
@@ -18,8 +19,11 @@ import {
   KEYSTORE_PATH_UNREADABLE,
   OUTPUT_FILE_EXISTS,
   OUTPUT_WRITE_FAILED,
+  fileWrittenNotice,
   incompleteFileWarning,
+  publishedFile,
   removePendingFiles,
+  settlePublication,
   takeLeftovers,
   temporaryFileWarning,
 } from "./file.helper";
@@ -167,19 +171,26 @@ export default async function main(interactive: boolean): Promise<void> {
       temporary: left.temporary.map((name) => warning(temporaryFileWarning(name))),
     };
   };
+  // How the run's file ends up: an incomplete file left under the final name
+  // is named; once the complete file has its final name it is reported as
+  // written; otherwise no file was written. Then any leftover temporary file.
+  const reportFile = () => {
+    const left = leftoverWarnings();
+    const written = publishedFile();
+    const lines = left.incomplete.length
+      ? left.incomplete
+      : written
+        ? [fileWrittenNotice(path.basename(written))]
+        : [NO_FILE_WRITTEN];
+    for (const line of [...lines, ...left.temporary]) {
+      console.error(line);
+    }
+  };
   const fail = (message: string) => {
     state = "failed";
     process.exitCode = 1;
     console.error(`${colors.red("Error:")} ${colors.bold(message)}`);
-    const left = leftoverWarnings();
-    // An incomplete file under the final name is named instead of saying no
-    // file was written.
-    for (const line of left.incomplete.length ? left.incomplete : [NO_FILE_WRITTEN]) {
-      console.error(line);
-    }
-    for (const line of left.temporary) {
-      console.error(line);
-    }
+    reportFile();
   };
 
   // A write that has not finished leaves no file behind; one that cannot be
@@ -200,6 +211,7 @@ export default async function main(interactive: boolean): Promise<void> {
   });
   // An error outside the run's own error handling: a fixed message, no trace.
   const unexpected = () => {
+    settlePublication();
     removePendingFiles();
     if (state === "running") {
       fail(UNEXPECTED_ERROR);
@@ -212,8 +224,14 @@ export default async function main(interactive: boolean): Promise<void> {
   process.on("unhandledRejection", unexpected);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
+      settlePublication();
       removePendingFiles();
-      if (state === "running") {
+      if (state === "running" && publishedFile()) {
+        // Interrupted after the complete file got its final name: the exit
+        // status reports the signal, and the file is reported as written.
+        state = "failed";
+        reportFile();
+      } else if (state === "running") {
         fail(PROMPT_CANCELLED);
       }
       process.exit(signal === "SIGINT" ? 130 : 143);

@@ -93,17 +93,55 @@ const removeOwn = async (file: string): Promise<void> => {
   pendingFiles.delete(file);
 };
 
-// Errors that mean the filesystem has no hard links; the file is then
-// written under its final name with an exclusive create instead.
+/**
+ * The fixed line for a run that ends after its complete file has its final
+ * name: the file is named by its name only.
+ */
+export const fileWrittenNotice = (name: string): string =>
+  `The keyshares file ${name} was written to the output folder.`;
+
+// The final name that holds the complete file, recorded the moment it does, so
+// that every later end of the run reports the file as written.
+let published: string | undefined;
+// The publication in progress: the final name and the identity of the complete
+// temporary file that is to appear under it.
+let publishing: { filePath: string; dev: number; ino: number } | undefined;
+
+export const publishedFile = (): string | undefined => published;
+
+/**
+ * Settle a publication that the operating system completed but whose result
+ * this process has not yet seen (the run is ending in between): the final
+ * name holds the complete file when it is the temporary file itself, linked
+ * or renamed there. Synchronous, for signal and error handlers.
+ */
+export const settlePublication = (): void => {
+  if (published || !publishing) return;
+  try {
+    const stat = fs.statSync(publishing.filePath);
+    if (stat.ino === publishing.ino && stat.dev === publishing.dev) {
+      published = publishing.filePath;
+      pendingFiles.delete(publishing.filePath);
+    }
+  } catch {
+    // The final name does not hold the complete file.
+  }
+};
+
+// Errors that mean the filesystem has no hard links; the final name is then
+// reserved and the complete file renamed over the reservation instead.
 const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK']);
 
 /**
- * Write the complete content under the final name, created exclusively: the
- * create fails if any file has that name, including one created at the same
- * moment, so no existing file is ever replaced. If the write fails, the file
- * this call created is removed.
+ * Where the filesystem has no hard links: reserve the final name with an empty
+ * file, created exclusively (the create fails if any file has that name,
+ * including one created at the same moment), then rename the complete,
+ * flushed temporary file over that reservation. Another file can never take
+ * the reserved name, so the rename replaces only this call's own empty
+ * reservation, and the final name never holds part of the content. If the
+ * rename fails, the reservation is removed.
  */
-const writeNew = async (filePath: string, data: string): Promise<void> => {
+const reserveAndRename = async (temporary: string, filePath: string): Promise<void> => {
   let handle: fs.promises.FileHandle;
   try {
     handle = await fsp.open(filePath, 'wx');
@@ -114,27 +152,30 @@ const writeNew = async (filePath: string, data: string): Promise<void> => {
     }
     throw error;
   }
-  // The final name is this process's own only from here on, so only from here
-  // on may it be removed (also when the process ends first).
+  // The reservation is this process's own from here on, so only from here on
+  // may it be removed (also when the process ends first).
   pendingFiles.set(filePath, 'incomplete');
   try {
-    await handle.writeFile(data, { encoding: 'utf-8' });
-    await handle.sync();
     await handle.close();
+    await fsp.rename(temporary, filePath);
   } catch (error) {
     await handle.close().catch(() => undefined);
     await removeOwn(filePath);
     throw error;
   }
+  // The complete file has the final name; the temporary name is gone with it.
+  published = filePath;
   pendingFiles.delete(filePath);
+  pendingFiles.delete(temporary);
 };
 
 /**
  * Give the complete content its final name, never replacing a file that
  * already has that name: a hard link to the complete temporary file, or, where
- * the filesystem has no hard links, an exclusive create of the final name.
+ * the filesystem has no hard links, a reservation of the final name and a
+ * rename over it.
  */
-const publish = async (temporary: string, filePath: string, data: string): Promise<void> => {
+const publish = async (temporary: string, filePath: string): Promise<void> => {
   try {
     await fsp.link(temporary, filePath);
   } catch (error: any) {
@@ -144,8 +185,10 @@ const publish = async (temporary: string, filePath: string, data: string): Promi
     if (!NO_HARD_LINKS.has(error?.code)) {
       throw error;
     }
-    await writeNew(filePath, data);
+    await reserveAndRename(temporary, filePath);
+    return;
   }
+  published = filePath;
 };
 
 /**
@@ -170,10 +213,14 @@ export const writeFile = async (filePath: string, data: string): Promise<void> =
     created = true;
     await handle.writeFile(data, { encoding: 'utf-8' });
     await handle.sync();
+    const { dev, ino } = await handle.stat();
     await handle.close();
     handle = undefined;
-    await publish(temporary, filePath, data);
+    publishing = { filePath, dev, ino };
+    await publish(temporary, filePath);
+    publishing = undefined;
   } catch (error) {
+    publishing = undefined;
     await handle?.close().catch(() => undefined);
     if (created) {
       await removeOwn(temporary);
