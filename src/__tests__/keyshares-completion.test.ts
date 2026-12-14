@@ -30,6 +30,19 @@ const operatorKeys = [
   "LS0tLS1CRUdJTiBSU0EgUFVCTElDIEtFWS0tLS0tCk1JSUJJakFOQmdrcWhraUc5dzBCQVFFRkFBT0NBUThBTUlJQkNnS0NBUUVBcWMwUjlWRm9pM1NIeDl2alppb1gKRllwNFhkRjB2emRRRjRLRnozVklYaU5US3Vzck5mSW0zSm1FbWlSQmw4RmRvTmliRC9SZFc1YkFRUzN1UE5MRApGdHZVZ2p3bXBFNEdvcUpmSXZSWENWK2ROamcyNDU5aW44UnlkK0FUbm5qZXRYYWFSN3JNUlIreDRrcVlONkR4CkZoc2llZGgrZG0xTXNtMTRzc2FhMmZ3TExXamlzMDhTZlJZcXhjVHVCd24zUzFFajUwZzVrRG1RRmVyWUxBY2EKSXFOaFNsc0ZJZE50dHFkMUdSR3o0SFFPQmcyQk9iWWdwNEhEZTFLb0xmREdyMHNzRWFZMnRoeVZZOE9FaHh3YgpwUE1NTEk3NmFpUHdJQUsyM1MzWHZLS3ZtRXc1T1FFM0ptWXJrRDFDMTdoRGNWdUxkODV4YnZFSUFENms3b0NJCnB3SURBUUFCCi0tLS0tRU5EIFJTQSBQVUJMSUMgS0VZLS0tLS0K",
 ];
 const operatorIds = [123, 456, 789, 777];
+// An operator key written in two other ways that share creation reads as the
+// same key: as PEM text, and with PKCS#1 content inside the PEM.
+const pemTextOf = (operatorKey: string) =>
+  Buffer.from(operatorKey, "base64").toString().trim();
+const pkcs1FormOf = (operatorKey: string) => {
+  const content = pemTextOf(operatorKey)
+    .replace(/-----[A-Z ]+-----/g, "")
+    .replace(/\s+/g, "");
+  const pem = crypto
+    .createPublicKey({ key: Buffer.from(content, "base64"), format: "der", type: "spki" })
+    .export({ type: "pkcs1", format: "pem" });
+  return Buffer.from(pem).toString("base64");
+};
 const ownerAddress = "0x81592c3de184a3e2c0dcb5a261bc107bfa91f494";
 // EIP-55 form of ownerAddress.
 const checksummedOwner = "0x81592c3DE184A3E2c0DCB5a261BC107Bfa91f494";
@@ -422,6 +435,43 @@ describe("built command line completion", () => {
         expectNoFileFailure(result, home, { secrets: [password, "zq-raw-token-zq"] });
       }
     }, 180_000);
+
+    it(`${entry}: one operator key given for two operators gives no file`, async () => {
+      const home = makeTempDir("ssv-keys-completion-home-");
+      const out = path.join(home, "out");
+      const [first, second, third, fourth] = operatorKeys;
+      // The keys, the zero-based position of the repeated one, and the prompt
+      // that asks for it again.
+      const cases: Array<[string[], number, string]> = [
+        [[first, first, first, first], 1, "2nd"],
+        [[first, second, third, pkcs1FormOf(first)], 3, "4th"],
+        [[first, pemTextOf(first), third, fourth], 1, "2nd"],
+      ];
+      // In the last two cases no two texts are equal: only reading the keys
+      // shows the repeat.
+      expect(new Set(cases[1][0]).size).toBe(4);
+      expect(new Set(cases[2][0]).size).toBe(4);
+      for (const [keys, position, ordinal] of cases) {
+        const result = await runCli(
+          entry,
+          argsFor(entry, "hoodi", flags(out, { "--operator-keys": keys.join(",") })),
+          { home }
+        );
+        if (entry === "cli.js") {
+          expectNoFileFailure(result, home, {
+            secrets: [password],
+            message: `Duplicate operator key at position ${position}: each operator key can be used once`,
+          });
+        } else {
+          // The repeated key is not taken: it is asked for again, and no
+          // answer comes.
+          expect(plain(result.stdout)).toContain(
+            `Enter operator public key for ${ordinal} operator`
+          );
+          expectNoFileFailure(result, home, { secrets: [password], message: INPUT_ENDED });
+        }
+      }
+    }, 180_000);
   }
 
   it("cli.js: without an output folder the file goes to ssv-keys in the home folder", async () => {
@@ -481,6 +531,7 @@ describe("shown error text is a known fixed message", () => {
       base.pairedCountsRefusal(["--operator-ids", "--operator-keys"]),
       "Invalid operator ID at position 3: operator IDs must be positive whole numbers",
       "Duplicate operator ID at position 2: each operator ID can be used once",
+      "Duplicate operator key at position 3: each operator key can be used once",
       "The argument --owner-nonce has no value. Give it as --owner-nonce=value, with \"=\" between the name and the value.",
       "The owner nonce of the last of 2 keystore files would exceed 9007199254740991. Use fewer keystore files or check the owner nonce.",
       "Share creation failed at the operators step: operator 5 key is not a valid RSA public key",

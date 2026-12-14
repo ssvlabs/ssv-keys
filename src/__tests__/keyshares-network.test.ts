@@ -1,5 +1,6 @@
 import { spawn, ChildProcessWithoutNullStreams } from "child_process";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -27,8 +28,10 @@ import {
 } from "../commands/BaseCommand";
 import {
   operatorIdsArgument,
+  operatorPublicKeysArgument,
   ownerNonceArgument,
 } from "../commands/actions/arguments";
+import { refuseRepeatedOperatorKeys } from "../commands/actions/validators";
 import {
   OWNER_NONCE_REFUSAL,
   parseOperatorId,
@@ -627,6 +630,101 @@ describe("typed owner nonce and operator ID", () => {
     // The leading zeros named 424242, which is now used.
     expect(validate("424242")).toBe("This operator ID is already used");
     expect(validate(" 535353 ")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One operator key for one operator
+// ---------------------------------------------------------------------------
+
+// A new operator key in the usual form (base64 of the PEM text), and the same
+// key written in other ways that share creation reads as that key.
+const newOperatorKey = () => {
+  const { publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const body = (publicKey.export({ type: "spki", format: "der" }) as Buffer)
+    .toString("base64");
+  const pemOf = (content: string, width: number) =>
+    [
+      "-----BEGIN RSA PUBLIC KEY-----",
+      ...(content.match(new RegExp(`.{1,${width}}`, "g")) || []),
+      "-----END RSA PUBLIC KEY-----",
+    ].join("\n");
+  const pem = pemOf(body, 64);
+  const pkcs1 = (publicKey.export({ type: "pkcs1", format: "pem" }) as string).trim();
+  const base64 = (text: string) => Buffer.from(text).toString("base64");
+  return {
+    key: base64(`${pem}\n`),
+    sameKeyWrittenOtherwise: {
+      "surrounding spaces": ` ${base64(`${pem}\n`)} `,
+      "no final line break": base64(pem),
+      "other line length": base64(`${pemOf(body, 76)}\n`),
+      "PEM text": pem,
+      "PKCS#1 content": base64(`${pkcs1}\n`),
+      "PKCS#1 PEM text": pkcs1,
+    } as Record<string, string>,
+  };
+};
+
+describe("one operator key for one operator", () => {
+  const refusal = (position: number) =>
+    `Duplicate operator key at position ${position}: each operator key can be used once`;
+  const operators = [newOperatorKey(), newOperatorKey(), newOperatorKey(), newOperatorKey()];
+  const keys = operators.map((operator) => operator.key);
+
+  it("accepts keys that all differ", () => {
+    expect(() => refuseRepeatedOperatorKeys(keys)).not.toThrow();
+  });
+
+  it("refuses a key given again as the same text", () => {
+    expect(() => refuseRepeatedOperatorKeys([keys[0], keys[0], keys[0], keys[0]])).toThrow(
+      refusal(1)
+    );
+    expect(() => refuseRepeatedOperatorKeys([keys[0], keys[1], keys[2], keys[1]])).toThrow(
+      refusal(3)
+    );
+  });
+
+  it("refuses a key given again in another encoding", () => {
+    for (const [name, other] of Object.entries(operators[1].sameKeyWrittenOtherwise)) {
+      expect(other, name).not.toBe(keys[1]);
+      expect(() => refuseRepeatedOperatorKeys([keys[0], keys[1], other, keys[3]]), name).toThrow(
+        refusal(2)
+      );
+      expect(() => refuseRepeatedOperatorKeys([other, keys[0], keys[3], keys[1]]), name).toThrow(
+        refusal(3)
+      );
+    }
+  });
+
+  it("never repeats a key in the refusal", () => {
+    let message = "";
+    try {
+      refuseRepeatedOperatorKeys([keys[0], keys[1], keys[2], keys[2]]);
+    } catch (error: any) {
+      message = error.message;
+    }
+    expect(message).toBe(refusal(3));
+  });
+
+  it("compares the text of values that are not keys, and leaves them to share creation", () => {
+    expect(() => refuseRepeatedOperatorKeys(["a", "b", "c", "d"])).not.toThrow();
+    expect(() => refuseRepeatedOperatorKeys(["a", "b", " a ", "d"])).toThrow(refusal(2));
+  });
+
+  it("a typed key is refused when it was typed before, in any encoding", () => {
+    const validate = operatorPublicKeysArgument.interactive.options.validate;
+    const [first, second] = [newOperatorKey(), newOperatorKey()];
+    expect(validate(first.key)).toBe(true);
+    expect(validate(first.key)).toBe("This operator already used");
+    for (const [name, other] of Object.entries(first.sameKeyWrittenOtherwise)) {
+      expect(validate(other), name).toBe("This operator already used");
+    }
+    // A value that is not a key is not remembered: it is asked again.
+    expect(validate("not-a-key")).not.toBe(true);
+    expect(validate("not-a-key")).not.toBe("This operator already used");
+    // Another key is still accepted, in a form other than the usual one.
+    expect(validate(second.sameKeyWrittenOtherwise["PKCS#1 content"])).toBe(true);
+    expect(validate(second.key)).toBe("This operator already used");
   });
 });
 
