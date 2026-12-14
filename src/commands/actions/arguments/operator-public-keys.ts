@@ -1,6 +1,7 @@
-import { operatorPublicKeyValidator } from '../validators';
+import { operatorPublicKeyValidator, OperatorKeyRegistry } from '../validators';
 
-const uniqueOperators: any = {};
+// Keys are compared after decoding, so one key in two encodings is one key.
+const usedOperatorKeys = new OperatorKeyRegistry();
 
 export default {
   arg1: '-oks',
@@ -15,11 +16,12 @@ export default {
       type: 'text',
       message: 'Enter operator public key for {{index}} operator',
       validate: (value: string) => {
-        if (uniqueOperators[value]) {
+        if (usedOperatorKeys.has(String(value))) {
           return 'This operator already used';
         }
         try {
-          uniqueOperators[value] = operatorPublicKeyValidator(value);
+          operatorPublicKeyValidator(value);
+          usedOperatorKeys.add(value);
           return true;
         } catch (e: any) {
           return e.message;

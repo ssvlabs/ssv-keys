@@ -1,5 +1,12 @@
-import { util, pki } from "node-forge";
-import { OperatorPublicKeyError } from "@ssv-labs/ssv-sdk/keys";
+import forge from "node-forge";
+import {
+  OperatorPublicKeyError,
+  SSVKeysException,
+} from "@ssv-labs/ssv-sdk/keys";
+
+// Taken from the module object, which is the same in the built tool and in
+// the tests.
+const { util, pki } = forge;
 
 export const operatorPublicKeyValidator = (publicKey: string): boolean => {
   publicKey = publicKey.trim();
@@ -52,4 +59,60 @@ export const operatorPublicKeyValidator = (publicKey: string): boolean => {
     );
   }
   return true;
+};
+
+/**
+ * What identifies an operator key: its text without surrounding spaces and,
+ * when it can be read, its RSA modulus. The key is read the same way as when
+ * a share is encrypted for it (the PEM text, or its base64 form), so one key
+ * written in two ways has one modulus.
+ */
+const operatorKeyIdentities = (operatorKey: string): string[] => {
+  const text = operatorKey.trim();
+  const identities = [`text:${text}`];
+  try {
+    const pem = text.startsWith("-----BEGIN")
+      ? text
+      : Buffer.from(text, "base64").toString();
+    identities.push(`modulus:${pki.publicKeyFromPem(pem).n.toString(16)}`);
+  } catch {
+    // A key that cannot be read is refused when the shares are created.
+  }
+  return identities;
+};
+
+/**
+ * Remembers the operator keys given so far, so that one key cannot be given
+ * for two operators: whoever holds that key could decrypt both shares.
+ */
+export class OperatorKeyRegistry {
+  private readonly seen = new Set<string>();
+
+  has(operatorKey: string): boolean {
+    return operatorKeyIdentities(operatorKey).some((identity) =>
+      this.seen.has(identity)
+    );
+  }
+
+  add(operatorKey: string): void {
+    for (const identity of operatorKeyIdentities(operatorKey)) {
+      this.seen.add(identity);
+    }
+  }
+}
+
+/**
+ * Refuses a list in which one operator key is given more than once, in the
+ * same or in another encoding. The position is zero-based, as for the IDs.
+ */
+export const refuseRepeatedOperatorKeys = (operatorKeys: string[]): void => {
+  const registry = new OperatorKeyRegistry();
+  operatorKeys.forEach((operatorKey, position) => {
+    if (registry.has(operatorKey)) {
+      throw new SSVKeysException(
+        `Duplicate operator key at position ${position}: each operator key can be used once`
+      );
+    }
+    registry.add(operatorKey);
+  });
 };

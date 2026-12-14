@@ -13,6 +13,7 @@ import {
   sanitizePath,
   keystorePasswordValidator,
   isOperatorsLengthValid,
+  refuseRepeatedOperatorKeys,
 } from "./validators";
 import { parseOperatorIdList, parseOwnerNonce } from "./validators/whole-number";
 import {
@@ -181,6 +182,9 @@ export class KeySharesAction extends BaseAction {
     // Each written ID is checked before it is converted, so it is never
     // truncated; each can be used once.
     const ids = parseOperatorIdList(operatorIds.join(","));
+    // Each key can be used once too, whatever its encoding: shares encrypted
+    // for one key twice could both be decrypted by its holder.
+    refuseRepeatedOperatorKeys(operatorKeys);
     // The key is passed on exactly as given.
     return ids.map((id, index) => ({ id, operatorKey: operatorKeys[index] }));
   }

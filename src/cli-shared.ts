@@ -97,6 +97,7 @@ const MESSAGE_TEMPLATES: RegExp[] = [
   "The owner nonce of the last of {n} keystore files would exceed {n}. Use fewer keystore files or check the owner nonce.",
   "Invalid operator ID at position {n}: operator IDs must be positive whole numbers",
   "Duplicate operator ID at position {n}: each operator ID can be used once",
+  "Duplicate operator key at position {n}: each operator key can be used once",
   // SDK
   "Invalid operator ID: {n}",
   "Operator key is missing for operator ID: {n}",
