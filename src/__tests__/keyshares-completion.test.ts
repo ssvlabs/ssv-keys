@@ -4,6 +4,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import forge from "node-forge";
 import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 
 import {
@@ -42,6 +43,45 @@ const pkcs1FormOf = (operatorKey: string) => {
     .createPublicKey({ key: Buffer.from(content, "base64"), format: "der", type: "spki" })
     .export({ type: "pkcs1", format: "pem" });
   return Buffer.from(pem).toString("base64");
+};
+// The same key with one more element inside its RSA structure, nested `depth`
+// levels deep: deeper than the tool's key reader follows from about 254.
+const nestedFormOf = (operatorKey: string, depth: number) => {
+  const { asn1, util } = forge;
+  const content = pemTextOf(operatorKey)
+    .replace(/-----[A-Z ]+-----/g, "")
+    .replace(/\s+/g, "");
+  const publicKey = crypto.createPublicKey({
+    key: Buffer.from(content, "base64"),
+    format: "der",
+    type: "spki",
+  });
+  const read = (type: "spki" | "pkcs1") =>
+    asn1.fromDer(
+      util.createBuffer((publicKey.export({ type, format: "der" }) as Buffer).toString("binary"))
+    );
+  const rsa = read("pkcs1");
+  let extra = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.NULL, false, "");
+  for (let level = 0; level < depth; level += 1) {
+    extra = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [extra]);
+  }
+  (rsa.value as forge.asn1.Asn1[]).push(extra);
+  const nested = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+    (read("spki").value as forge.asn1.Asn1[])[0],
+    asn1.create(
+      asn1.Class.UNIVERSAL,
+      asn1.Type.BITSTRING,
+      false,
+      String.fromCharCode(0) + asn1.toDer(rsa).getBytes()
+    ),
+  ]);
+  const body = Buffer.from(asn1.toDer(nested).getBytes(), "binary").toString("base64");
+  const pem = [
+    "-----BEGIN RSA PUBLIC KEY-----",
+    ...(body.match(/.{1,64}/g) || []),
+    "-----END RSA PUBLIC KEY-----",
+  ].join("\n");
+  return Buffer.from(`${pem}\n`).toString("base64");
 };
 const ownerAddress = "0x81592c3de184a3e2c0dcb5a261bc107bfa91f494";
 // EIP-55 form of ownerAddress.
@@ -472,6 +512,41 @@ describe("built command line completion", () => {
         }
       }
     }, 180_000);
+
+    it(`${entry}: an operator key the tool cannot read gives no file`, async () => {
+      const home = makeTempDir("ssv-keys-completion-home-");
+      const out = path.join(home, "out");
+      const [first, second, third, fourth] = operatorKeys;
+      // The keys, the zero-based position of the one that cannot be read, and
+      // the prompt that asks for it again. In the first two cases it is the
+      // first key again, nested deeper than the tool's reader follows.
+      const cases: Array<[string[], number, string]> = [
+        [[first, nestedFormOf(first, 254), nestedFormOf(first, 300), fourth], 1, "2nd"],
+        [[nestedFormOf(first, 300), second, third, fourth], 0, "1st"],
+        [[first, second, Buffer.from("not a key ".repeat(12)).toString("base64"), fourth], 2, "3rd"],
+      ];
+      for (const [keys, position, ordinal] of cases) {
+        const result = await runCli(
+          entry,
+          argsFor(entry, "hoodi", flags(out, { "--operator-keys": keys.join(",") })),
+          { home }
+        );
+        if (entry === "cli.js") {
+          expectNoFileFailure(result, home, {
+            secrets: [password],
+            message: `Invalid operator key at position ${position}: the key cannot be read as an RSA public key`,
+          });
+          // Refused before any keystore is read.
+          expect(plain(result.stdout)).not.toContain("keystore files successfully validated");
+        } else {
+          // The key is not taken: it is asked for again, and no answer comes.
+          expect(plain(result.stdout)).toContain(
+            `Enter operator public key for ${ordinal} operator`
+          );
+          expectNoFileFailure(result, home, { secrets: [password], message: INPUT_ENDED });
+        }
+      }
+    }, 180_000);
   }
 
   it("cli.js: without an output folder the file goes to ssv-keys in the home folder", async () => {
@@ -532,9 +607,12 @@ describe("shown error text is a known fixed message", () => {
       "Invalid operator ID at position 3: operator IDs must be positive whole numbers",
       "Duplicate operator ID at position 2: each operator ID can be used once",
       "Duplicate operator key at position 3: each operator key can be used once",
+      "Invalid operator key at position 1: the key cannot be read as an RSA public key",
       "The argument --owner-nonce has no value. Give it as --owner-nonce=value, with \"=\" between the name and the value.",
       "The owner nonce of the last of 2 keystore files would exceed 9007199254740991. Use fewer keystore files or check the owner nonce.",
       "Share creation failed at the operators step: operator 5 key is not a valid RSA public key",
+      "Share creation failed at the operators step: operator 17 key holds 2 PEM blocks, want exactly one",
+      "Share creation failed at the operators step: operators 5 and 17 have the same operator key; every operator must have its own key",
       OUTPUT_WRITE_FAILED,
       OUTPUT_FILE_EXISTS,
     ];
@@ -552,6 +630,9 @@ describe("shown error text is a known fixed message", () => {
       `The argument ${password} has no value. Give it as ${password}=value, with "=" between the name and the value.`,
       `Invalid operator ID at position ${token}: operator IDs must be positive whole numbers`,
       `Share creation failed at the operators step: operator ${wrongPassword} key is not a valid RSA public key`,
+      `Invalid operator key at position ${token}: the key cannot be read as an RSA public key`,
+      `Share creation failed at the operators step: operator ${token} key holds 2 PEM blocks, want exactly one`,
+      `Share creation failed at the operators step: operators 5 and ${token} have the same operator key; every operator must have its own key`,
     ];
     for (const message of cases) {
       const shown = publicErrorMessage(new SSVKeysException(message));

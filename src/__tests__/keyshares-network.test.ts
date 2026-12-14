@@ -4,7 +4,9 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import forge from "node-forge";
 import prompts from "prompts";
+import { createShares } from "@ssv-labs/ssv-sdk/keys";
 
 import networkArgument, {
   NETWORK_BINDING,
@@ -31,7 +33,10 @@ import {
   operatorPublicKeysArgument,
   ownerNonceArgument,
 } from "../commands/actions/arguments";
-import { refuseRepeatedOperatorKeys } from "../commands/actions/validators";
+import {
+  operatorPublicKeyValidator,
+  refuseRepeatedOperatorKeys,
+} from "../commands/actions/validators";
 import {
   OWNER_NONCE_REFUSAL,
   parseOperatorId,
@@ -652,8 +657,35 @@ const newOperatorKey = () => {
   const pem = pemOf(body, 64);
   const pkcs1 = (publicKey.export({ type: "pkcs1", format: "pem" }) as string).trim();
   const base64 = (text: string) => Buffer.from(text).toString("base64");
+  // The same key with one more element inside its RSA structure, nested
+  // `depth` levels deep. Key readers differ in how deep they follow it.
+  const nested = (depth: number) => {
+    const { asn1, util } = forge;
+    const read = (type: "spki" | "pkcs1") =>
+      asn1.fromDer(
+        util.createBuffer((publicKey.export({ type, format: "der" }) as Buffer).toString("binary"))
+      );
+    const rsa = read("pkcs1");
+    let extra = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.NULL, false, "");
+    for (let level = 0; level < depth; level += 1) {
+      extra = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [extra]);
+    }
+    (rsa.value as forge.asn1.Asn1[]).push(extra);
+    const content = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+      (read("spki").value as forge.asn1.Asn1[])[0],
+      asn1.create(
+        asn1.Class.UNIVERSAL,
+        asn1.Type.BITSTRING,
+        false,
+        String.fromCharCode(0) + asn1.toDer(rsa).getBytes()
+      ),
+    ]);
+    const nestedBody = Buffer.from(asn1.toDer(content).getBytes(), "binary").toString("base64");
+    return base64(`${pemOf(nestedBody, 64)}\n`);
+  };
   return {
     key: base64(`${pem}\n`),
+    nested,
     sameKeyWrittenOtherwise: {
       "surrounding spaces": ` ${base64(`${pem}\n`)} `,
       "no final line break": base64(pem),
@@ -706,9 +738,58 @@ describe("one operator key for one operator", () => {
     expect(message).toBe(refusal(3));
   });
 
-  it("compares the text of values that are not keys, and leaves them to share creation", () => {
-    expect(() => refuseRepeatedOperatorKeys(["a", "b", "c", "d"])).not.toThrow();
-    expect(() => refuseRepeatedOperatorKeys(["a", "b", " a ", "d"])).toThrow(refusal(2));
+  const unreadable = (position: number) =>
+    `Invalid operator key at position ${position}: the key cannot be read as an RSA public key`;
+
+  it("refuses a value that cannot be read as a key, before any comparison", () => {
+    expect(() => refuseRepeatedOperatorKeys(["a", "b", "c", "d"])).toThrow(unreadable(0));
+    expect(() => refuseRepeatedOperatorKeys([keys[0], keys[1], "not-a-key", keys[3]])).toThrow(
+      unreadable(2)
+    );
+    expect(() => refuseRepeatedOperatorKeys([keys[0], keys[1], keys[2], ""])).toThrow(
+      unreadable(3)
+    );
+  });
+
+  it("refuses a key again when it is nested as deep as the tool's reader follows", () => {
+    expect(() =>
+      refuseRepeatedOperatorKeys([keys[0], operators[0].nested(100), keys[2], keys[3]])
+    ).toThrow(refusal(1));
+  });
+
+  it("refuses a key nested deeper than the tool's reader follows, alone or as a repeat", () => {
+    for (const depth of [254, 300]) {
+      const deep = operators[0].nested(depth);
+      expect(() => refuseRepeatedOperatorKeys([keys[0], deep, keys[2], keys[3]]), `${depth}`).toThrow(
+        unreadable(1)
+      );
+      expect(() => refuseRepeatedOperatorKeys([deep, keys[1], keys[2], keys[3]]), `${depth}`).toThrow(
+        unreadable(0)
+      );
+    }
+  });
+
+  it("share creation refuses the same key again, read by its own reader", async () => {
+    const create = (operatorKeys: string[]) =>
+      createShares({
+        validatorSecretKey: `0x${"01".repeat(32)}`,
+        operators: operatorKeys.map((operatorKey, index) => ({ id: index + 1, operatorKey })),
+        ownerAddress: "0x81592c3de184a3e2c0dcb5a261bc107bfa91f494",
+        nonce: 1,
+        network: "hoodi",
+      });
+    const sameKey = (first: number, second: number) =>
+      `Share creation failed at the operators step: operators ${first} and ${second} have the same operator key; every operator must have its own key`;
+    await expect(create(keys)).resolves.toBeDefined();
+    const others: Record<string, string> = {
+      ...operators[1].sameKeyWrittenOtherwise,
+      // Forms this tool's reader does not follow; share creation's reader does.
+      "nested 254 levels": operators[1].nested(254),
+      "nested 300 levels": operators[1].nested(300),
+    };
+    for (const [name, other] of Object.entries(others)) {
+      await expect(create([keys[0], keys[1], other, keys[3]]), name).rejects.toThrow(sameKey(2, 3));
+    }
   });
 
   it("a typed key is refused when it was typed before, in any encoding", () => {
@@ -722,6 +803,22 @@ describe("one operator key for one operator", () => {
     // A value that is not a key is not remembered: it is asked again.
     expect(validate("not-a-key")).not.toBe(true);
     expect(validate("not-a-key")).not.toBe("This operator already used");
+    // A key nested deeper than the tool's reader follows is not taken either.
+    const third = newOperatorKey();
+    for (const depth of [254, 300]) {
+      expect(validate(third.nested(depth)), `${depth}`).toBe(
+        "Invalid operator key format, make sure the operator exists in the network."
+      );
+    }
+    // Nor is a text that the format check and the key comparison decode
+    // differently: one reads past a "-" in the base64 text, the other reads
+    // it as a character of the URL-safe alphabet.
+    const dashed = `${third.key.slice(0, 40)}-${third.key.slice(40)}`;
+    expect(() => operatorPublicKeyValidator(dashed)).not.toThrow();
+    expect(validate(dashed)).toBe(
+      "Invalid operator key format, make sure the operator exists in the network."
+    );
+    expect(validate(third.key)).toBe(true);
     // Another key is still accepted, in a form other than the usual one.
     expect(validate(second.sameKeyWrittenOtherwise["PKCS#1 content"])).toBe(true);
     expect(validate(second.key)).toBe("This operator already used");
