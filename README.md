@@ -102,7 +102,7 @@ To run, you will use the "shares" command
 - keystore (ks) = The path to either a validator keystore file or a folder that contains multiple validator keystore files. If a folder is provided, it will split in bulk all the keystore files within it according to the additional arguments provided
 - password (ps) = The keystore file encryption password, if a folder was provided the password will be used for all keystore files in the folder
 - operator-ids (oids) = Comma-separated list of operator IDs. The amount must be 3f+1 compatible
-- operator-keys (oks) = Comma-separated list of operator keys (same sequence as operator ids). The amount must be 3f+1 compatible. Each key can be given for one operator only; a key given twice is refused
+- operator-keys (oks) = Comma-separated list of operator keys (same sequence as operator ids). The amount must be 3f+1 compatible. Each key can be given for one operator only. A key given twice is not accepted: the command line stops with an error, and the interactive mode asks for the key again
 - output-folder (of) = Target folder path to output the key shares file
 - owner-address (oa) = The cluster owner address (in the SSV contract)
 - owner-nonce (on) = The validator registration nonce of the account (owner address) within the SSV contract (increments after each validator registration), obtained using the ssv-scanner tool

@@ -136,10 +136,12 @@ const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDE
  * Where the filesystem has no hard links: reserve the final name with an empty
  * file, created exclusively (the create fails if any file has that name,
  * including one created at the same moment), then rename the complete,
- * flushed temporary file over that reservation. Another file can never take
- * the reserved name, so the rename replaces only this call's own empty
- * reservation, and the final name never holds part of the content. If the
- * rename fails, the reservation is removed.
+ * flushed temporary file over that reservation. This tool never gives the
+ * reserved name to another file, so the rename replaces this call's own empty
+ * reservation, and the final name never holds part of the content. The name
+ * is not locked: another program that can write in the folder could remove
+ * the reservation and create a file under that name, and the rename would
+ * then replace that file. If the rename fails, the reservation is removed.
  */
 const reserveAndRename = async (temporary: string, filePath: string): Promise<void> => {
   let handle: fs.promises.FileHandle;
