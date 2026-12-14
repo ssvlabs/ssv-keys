@@ -7,11 +7,11 @@ import * as path from "path";
 const NETWORKS = {
   hoodi: {
     chainId: 560048,
-    contractAddress: "0x58410Bef803ECd7E63B23664C586A6DB72DAf59c",
+    contractAddress: "0x80b1D93D1b27d0C2f6Bf11F8A29337537De575d2",
   },
   "hoodi-stage": {
     chainId: 560048,
-    contractAddress: "0xc07B3E9671f884FDa67E1e7D43d952E0e1369fd8",
+    contractAddress: "0xA1563c18f5d95E82c5BA0512416722EA8243Ae27",
   },
 } as const;
 type Network = keyof typeof NETWORKS;
