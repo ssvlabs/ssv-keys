@@ -98,6 +98,7 @@ const MESSAGE_TEMPLATES: RegExp[] = [
   "Invalid operator ID at position {n}: operator IDs must be positive whole numbers",
   "Duplicate operator ID at position {n}: each operator ID can be used once",
   "Duplicate operator key at position {n}: each operator key can be used once",
+  "Invalid operator key at position {n}: the key cannot be read as an RSA public key",
   // SDK
   "Invalid operator ID: {n}",
   "Operator key is missing for operator ID: {n}",
@@ -112,6 +113,8 @@ const MESSAGE_TEMPLATES: RegExp[] = [
   shareCreation("operators", "an operator is not an object"),
   shareCreation("operators", "operator {n} has no operator key"),
   shareCreation("operators", "operator {n} key is not a valid RSA public key"),
+  shareCreation("operators", "operator {n} key holds {n} PEM blocks, want exactly one"),
+  shareCreation("operators", "operators {n} and {n} have the same operator key; every operator must have its own key"),
   shareCreation("operators", "operator IDs contain a duplicate"),
   shareCreation("secret key", "the validator secret key must be 0x-prefixed 32-byte hex"),
   shareCreation("split", "the validator secret key could not be split (not a valid BLS secret key)"),

@@ -182,8 +182,9 @@ export class KeySharesAction extends BaseAction {
     // Each written ID is checked before it is converted, so it is never
     // truncated; each can be used once.
     const ids = parseOperatorIdList(operatorIds.join(","));
-    // Each key can be used once too, whatever its encoding: shares encrypted
-    // for one key twice could both be decrypted by its holder.
+    // Each key can be used once too: shares encrypted for one key twice could
+    // both be decrypted by its holder. A key this tool cannot read cannot be
+    // compared, so it is refused; share creation compares the keys again.
     refuseRepeatedOperatorKeys(operatorKeys);
     // The key is passed on exactly as given.
     return ids.map((id, index) => ({ id, operatorKey: operatorKeys[index] }));

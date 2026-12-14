@@ -1,4 +1,8 @@
-import { operatorPublicKeyValidator, OperatorKeyRegistry } from '../validators';
+import {
+  operatorPublicKeyValidator,
+  canReadOperatorKey,
+  OperatorKeyRegistry,
+} from '../validators';
 
 // Keys are compared after decoding, so one key in two encodings is one key.
 const usedOperatorKeys = new OperatorKeyRegistry();
@@ -21,6 +25,10 @@ export default {
         }
         try {
           operatorPublicKeyValidator(value);
+          // A key that cannot be compared with the others is not taken.
+          if (!canReadOperatorKey(String(value))) {
+            return 'Invalid operator key format, make sure the operator exists in the network.';
+          }
           usedOperatorKeys.add(value);
           return true;
         } catch (e: any) {

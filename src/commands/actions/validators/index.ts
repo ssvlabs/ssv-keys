@@ -4,5 +4,6 @@ export { isOperatorsLengthValid } from "./operator-ids";
 export {
   operatorPublicKeyValidator,
   OperatorKeyRegistry,
+  canReadOperatorKey,
   refuseRepeatedOperatorKeys,
 } from './operator';

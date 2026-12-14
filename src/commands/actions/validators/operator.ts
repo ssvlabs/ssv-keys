@@ -62,21 +62,37 @@ export const operatorPublicKeyValidator = (publicKey: string): boolean => {
 };
 
 /**
- * What identifies an operator key: its text without surrounding spaces and,
- * when it can be read, its RSA modulus. The key is read the same way as when
- * a share is encrypted for it (the PEM text, or its base64 form), so one key
- * written in two ways has one modulus.
+ * The RSA modulus of an operator key, or undefined when this tool cannot read
+ * the key. The text is decoded as it is when a share is encrypted for it (the
+ * PEM text, or its base64 form), so one key written in two ways has one
+ * modulus. The reading is done by this tool's own copy of the key reader, not
+ * by the one that encrypts; share creation compares the keys again with that
+ * one.
  */
-const operatorKeyIdentities = (operatorKey: string): string[] => {
+const operatorKeyModulus = (operatorKey: string): string | undefined => {
   const text = operatorKey.trim();
-  const identities = [`text:${text}`];
   try {
     const pem = text.startsWith("-----BEGIN")
       ? text
       : Buffer.from(text, "base64").toString();
-    identities.push(`modulus:${pki.publicKeyFromPem(pem).n.toString(16)}`);
+    return pki.publicKeyFromPem(pem).n.toString(16);
   } catch {
-    // A key that cannot be read is refused when the shares are created.
+    return undefined;
+  }
+};
+
+/**
+ * Whether this tool can read the key. A key it cannot read cannot be compared
+ * with the others, so it is never accepted.
+ */
+export const canReadOperatorKey = (operatorKey: string): boolean =>
+  operatorKeyModulus(operatorKey) !== undefined;
+
+const operatorKeyIdentities = (operatorKey: string): string[] => {
+  const identities = [`text:${operatorKey.trim()}`];
+  const modulus = operatorKeyModulus(operatorKey);
+  if (modulus !== undefined) {
+    identities.push(`modulus:${modulus}`);
   }
   return identities;
 };
@@ -102,12 +118,18 @@ export class OperatorKeyRegistry {
 }
 
 /**
- * Refuses a list in which one operator key is given more than once, in the
- * same or in another encoding. The position is zero-based, as for the IDs.
+ * Refuses a list in which a key cannot be read, or in which one key is given
+ * more than once, in the same or in another encoding. The position is
+ * zero-based, as for the IDs.
  */
 export const refuseRepeatedOperatorKeys = (operatorKeys: string[]): void => {
   const registry = new OperatorKeyRegistry();
   operatorKeys.forEach((operatorKey, position) => {
+    if (!canReadOperatorKey(operatorKey)) {
+      throw new SSVKeysException(
+        `Invalid operator key at position ${position}: the key cannot be read as an RSA public key`
+      );
+    }
     if (registry.has(operatorKey)) {
       throw new SSVKeysException(
         `Duplicate operator key at position ${position}: each operator key can be used once`
