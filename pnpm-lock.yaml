@@ -198,8 +198,8 @@ importers:
         specifier: 2.0.17
         version: 2.0.17
       '@types/node':
-        specifier: 24.19.4
-        version: 24.19.4
+        specifier: 24.19.5
+        version: 24.19.5
       '@types/node-forge':
         specifier: ^1.3.14
         version: 1.3.14
@@ -244,7 +244,7 @@ importers:
         version: https://codeload.github.com/ssvlabs/prompts/tar.gz/a3328c1757a93c098ce250e3d0926f2139f7f371
       ts-node:
         specifier: 10.9.2
-        version: 10.9.2(@types/node@24.19.4)(typescript@5.9.3)
+        version: 10.9.2(@types/node@24.19.5)(typescript@5.9.3)
       tsx:
         specifier: 4.20.3
         version: 4.20.3
@@ -253,10 +253,10 @@ importers:
         version: 5.9.3
       vite:
         specifier: 7.3.8
-        version: 7.3.8(@types/node@24.19.4)(tsx@4.20.3)
+        version: 7.3.8(@types/node@24.19.5)(tsx@4.20.3)
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)(tsx@4.20.3))
+        version: 4.1.12(@types/node@24.19.5)(vite@7.3.8(@types/node@24.19.5)(tsx@4.20.3))
 
 packages:
 
@@ -927,8 +927,8 @@ packages:
   '@types/node-forge@1.3.14':
     resolution: {integrity: sha512-mhVF2BnD4BO+jtOp7z1CdzaK4mbuK0LLQYAvdOLqHTavxFNq4zA1EmYkpnFjP8HOUzedfQkRnp0E2ulSAYSzAw==}
 
-  '@types/node@24.19.4':
-    resolution: {integrity: sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==}
+  '@types/node@24.19.5':
+    resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
 
   '@types/prompts@2.4.9':
     resolution: {integrity: sha512-qTxFi6Buiu8+50/+3DGIWLHM6QuWsEKugJnnP6iv2Mc4ncxE4A/OJkjuVOA+5X0X1S/nq5VJRa8Lu+nwcvbrKA==}
@@ -2752,15 +2752,15 @@ snapshots:
 
   '@types/node-forge@1.3.14':
     dependencies:
-      '@types/node': 24.19.4
+      '@types/node': 24.19.5
 
-  '@types/node@24.19.4':
+  '@types/node@24.19.5':
     dependencies:
       undici-types: 7.24.6
 
   '@types/prompts@2.4.9':
     dependencies:
-      '@types/node': 24.19.4
+      '@types/node': 24.19.5
       kleur: 3.0.3
 
   '@types/validator@13.15.11': {}
@@ -2869,13 +2869,13 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.1
 
-  '@vitest/mocker@4.1.12(vite@7.3.8(@types/node@24.19.4)(tsx@4.20.3))':
+  '@vitest/mocker@4.1.12(vite@7.3.8(@types/node@24.19.5)(tsx@4.20.3))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 7.3.8(@types/node@24.19.4)(tsx@4.20.3)
+      vite: 7.3.8(@types/node@24.19.5)(tsx@4.20.3)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -3972,14 +3972,14 @@ snapshots:
     dependencies:
       typescript: 5.9.3
 
-  ts-node@10.9.2(@types/node@24.19.4)(typescript@5.9.3):
+  ts-node@10.9.2(@types/node@24.19.5)(typescript@5.9.3):
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       '@tsconfig/node10': 1.0.11
       '@tsconfig/node12': 1.0.11
       '@tsconfig/node14': 1.0.3
       '@tsconfig/node16': 1.0.4
-      '@types/node': 24.19.4
+      '@types/node': 24.19.5
       acorn: 8.15.0
       acorn-walk: 8.3.4
       arg: 4.1.3
@@ -4060,7 +4060,7 @@ snapshots:
       - utf-8-validate
       - zod
 
-  vite@7.3.8(@types/node@24.19.4)(tsx@4.20.3):
+  vite@7.3.8(@types/node@24.19.5)(tsx@4.20.3):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.7)
@@ -4069,14 +4069,14 @@ snapshots:
       rollup: 4.44.2
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 24.19.4
+      '@types/node': 24.19.5
       fsevents: 2.3.3
       tsx: 4.20.3
 
-  vitest@4.1.12(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)(tsx@4.20.3)):
+  vitest@4.1.12(@types/node@24.19.5)(vite@7.3.8(@types/node@24.19.5)(tsx@4.20.3)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@7.3.8(@types/node@24.19.4)(tsx@4.20.3))
+      '@vitest/mocker': 4.1.12(vite@7.3.8(@types/node@24.19.5)(tsx@4.20.3))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -4093,10 +4093,10 @@ snapshots:
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tinyrainbow: 3.2.1
-      vite: 7.3.8(@types/node@24.19.4)(tsx@4.20.3)
+      vite: 7.3.8(@types/node@24.19.5)(tsx@4.20.3)
       why-is-node-running: 2.3.0
     optionalDependencies:
-      '@types/node': 24.19.4
+      '@types/node': 24.19.5
     transitivePeerDependencies:
       - msw
 
