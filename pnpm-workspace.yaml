@@ -3,3 +3,6 @@ overrides:
 
 allowBuilds:
   esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@ssv-labs/ssv-sdk@2.0.0-hoodi.0'

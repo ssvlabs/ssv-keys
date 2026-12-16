@@ -15,6 +15,13 @@
 
 ---
 
+> **This version, 3.0.0-hoodi.0, is a pre-release for Hoodi.**
+>
+> - It writes keyshares files in the share proof of possession layout. SSV nodes reject this layout before a network's SSV Glamsterdam fork, and from the fork on they reject the previous layout.
+> - Use ssv-keys v2.0.0 for mainnet and for any network that has not reached its SSV Glamsterdam fork.
+> - Only the `hoodi` and `hoodi-stage` networks are supported. The network is a required input, and a keyshares file is valid only for the selected network, owner address and owner nonce.
+> - A keyshares file in the previous layout, such as one made with v2.0.0 before the fork, is rejected from the fork on: split the validator key again from its keystore with this version.
+
 CLI to work with the ETH keystore file and extract the latest validator cluster snapshot to build the payload:
 1. Parse the private key using the keystore password
 2. Use the private key to get shares for operators
@@ -25,8 +32,11 @@ CLI to work with the ETH keystore file and extract the latest validator cluster 
 If you want to run a compiled version (easier option than the CLI)
 
 1. Go to the releases section: https://github.com/ssvlabs/ssv-keys/releases
-2. Select the latest release for the specific version of the CLI: `vX.Y.Z-v1` - for the first version of the contract, `vX.Y.Z-v2` - for second etc.
-   Example: `v0.0.1-v1` or `v0.0.1-v2`.
+2. Select the release for your network:
+   * `v2.0.0` - for mainnet and for any network that has not reached its SSV Glamsterdam fork
+   * `v3.0.0-hoodi.0` - for `hoodi` and `hoodi-stage` from their SSV Glamsterdam fork on
+
+   A release whose version has a suffix, such as `-hoodi.0`, is marked as a pre-release.
 3. Download the native executable for your operating system:
    * `ssv-keys-lin` - for Ubuntu Linux
    * `ssv-keys-mac` - for macOS
@@ -43,6 +53,10 @@ If you want to run a compiled version (easier option than the CLI)
    ```bash
    ./ssv-keys-mac
    ```
+   It asks for the network, `hoodi` or `hoodi-stage`, with the other inputs. To give the network on the command line instead, write it with `=` between the flag and the value:
+   ```bash
+   ./ssv-keys-mac --network=hoodi
+   ```
 7. If your operating system prevents you from running the executable, you can open it from the file manager (Finder in case of macOS), right-click on it, and click the `Open` menu. Once open click the `Open` or `allow` button when you are asked to do so. After this, go back to the console and try to run it again.
 
 ## Option 2: Running from the CLI
@@ -57,10 +71,14 @@ Once you have installed Node.js, follow instructions:
 ```bash
 git clone https://github.com/ssvlabs/ssv-keys.git
 cd ssv-keys
-npm install -g pnpm@latest-10
+npm install -g pnpm@12
 pnpm install
 pnpm run cli --help
 ```
+
+`pnpm install` also builds the tool into `dist/`. That folder is not kept in the repository. After you change or update the source, run `pnpm run build` again.
+
+This version supports only `hoodi` and `hoodi-stage`. For mainnet, use v2.0.0: after `cd ssv-keys`, run `git checkout v2.0.0`, then run the remaining commands.
 
 ### Help
 
@@ -82,20 +100,21 @@ pnpm run cli <action> --help
 To run, you will use the "shares" command
 
 **Input parameters:**
+- network (nw) = Required. The network to create the keyshares file for: `hoodi` or `hoodi-stage`. The keyshares file is valid only for the selected network, owner address and owner nonce. Write the value with `=`, as in `--network=hoodi`. This version does not support mainnet; use ssv-keys v2.0.0 for mainnet
 - keystore (ks) = The path to either a validator keystore file or a folder that contains multiple validator keystore files. If a folder is provided, it will split in bulk all the keystore files within it according to the additional arguments provided
 - password (ps) = The keystore file encryption password, if a folder was provided the password will be used for all keystore files in the folder
 - operator-ids (oids) = Comma-separated list of operator IDs. The amount must be 3f+1 compatible
-- operator-keys (oks) = Comma-separated list of operator keys (same sequence as operator ids). The amount must be 3f+1 compatible
+- operator-keys (oks) = Comma-separated list of operator keys (same sequence as operator ids). The amount must be 3f+1 compatible. Each key can be given for one operator only. A key given twice is not accepted: the command line stops with an error, and the interactive mode asks for the key again
 - output-folder (of) = Target folder path to output the key shares file
 - owner-address (oa) = The cluster owner address (in the SSV contract)
 - owner-nonce (on) = The validator registration nonce of the account (owner address) within the SSV contract (increments after each validator registration), obtained using the ssv-scanner tool
 
 ```bash
 # single file
-pnpm run cli shares --keystore=keystore.json --password=test --operator-ids=1,2,3,4 --operator-keys=LS..,LS..,LS..,LS.. --output-folder=./ --owner-address=... --owner-nonce=..
+pnpm run cli shares --network=hoodi --keystore=keystore.json --password=test --operator-ids=1,2,3,4 --operator-keys=LS..,LS..,LS..,LS.. --output-folder=./ --owner-address=... --owner-nonce=..
 
 # folder with multiple keystore files
-pnpm run cli shares --keystore=./keystore-files --password=test --operator-ids=1,2,3,4 --operator-keys=LS..,LS..,LS..,LS.. --output-folder=./ --owner-address=... --owner-nonce=..
+pnpm run cli shares --network=hoodi --keystore=./keystore-files --password=test --operator-ids=1,2,3,4 --operator-keys=LS..,LS..,LS..,LS.. --output-folder=./ --owner-address=... --owner-nonce=..
 ```
 
 **Output:** Name will start with keyshares-timestamp.json
@@ -105,6 +124,8 @@ pnpm run cli shares --keystore=./keystore-files --password=test --operator-ids=1
 ### Node Project
 
 To run an example of a Node.js project containing all the code snippets to build the share and transaction payload, simply follow these instructions!
+
+The examples in `examples/` use the calls of earlier versions of ssv-keys.
 
 ```bash
 cd examples/console

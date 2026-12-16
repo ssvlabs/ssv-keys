@@ -1,5 +1,6 @@
 import prompts from "prompts";
 import { ArgumentParser, SubParser } from "argparse";
+import { SSVKeysException } from "@ssv-labs/ssv-sdk/keys";
 import { BaseAction } from "./actions/BaseAction";
 
 const ordinalSuffixOf = (i: number): string => {
@@ -16,6 +17,60 @@ const ordinalSuffixOf = (i: number): string => {
   }
   return i + "th";
 };
+
+/**
+ * Whether the command line parser would complete `token` to `option` without
+ * it being written in full: a long option is completed from any shorter
+ * prefix before "=", and a single-dash option from a shorter prefix of the
+ * whole token.
+ */
+export const abbreviates = (token: string, option: string): boolean => {
+  if (token === option) return false;
+  if (option.startsWith("--")) {
+    if (!token.startsWith("--")) return false;
+    const separator = token.indexOf("=");
+    const name = separator === -1 ? token : token.slice(0, separator);
+    return name.length > 2 && name !== option && option.startsWith(name);
+  }
+  return (
+    token.length >= 2 &&
+    token.startsWith("-") &&
+    !token.startsWith("--") &&
+    option.startsWith(token)
+  );
+};
+
+export const ARGUMENTS_REFUSAL =
+  "unrecognized or malformed arguments (not repeated here). Give each value as --name=value with a name from --help.";
+
+/**
+ * A parser error that would repeat what was typed on the command line, where
+ * a network value could be, is replaced by a fixed message.
+ */
+export const publicParserError = (message: string): string =>
+  /^(unrecognized arguments:|ambiguous option:)|: (invalid choice:|ignored explicit argument)/.test(
+    message
+  )
+    ? ARGUMENTS_REFUSAL
+    : message;
+
+const isPaired = (argument: any): boolean =>
+  !!argument.interactive?.repeat &&
+  (argument.interactive?.repeatWith || []).length > 0;
+
+export const pairedCountsRefusal = (names: string[]): string =>
+  `The values of ${names.join(" and ")} must have the same count, one of each for every operator.`;
+
+export const PROMPT_CANCELLED = "Cancelled before every value was given.";
+
+/**
+ * A prompt was cancelled (Ctrl+C or Escape): the run ends there, with no file.
+ */
+export class PromptCancelledError extends SSVKeysException {
+  constructor() {
+    super(PROMPT_CANCELLED);
+  }
+}
 
 export class BaseCommand extends ArgumentParser {
   /**
@@ -109,20 +164,69 @@ export class BaseCommand extends ArgumentParser {
     clearProcessArgs?: boolean
   ): Record<string, any> {
     const actionArguments = this.getArgumentsForAction(selectedAction);
-    const parser = new ArgumentParser();
+    // The same parser class, so its errors never repeat a token either.
+    const parser = new BaseCommand();
     const [, args] = parser.parse_known_args();
     const parsedArgs: Record<string, any> = {};
-    for (const arg of args) {
-      const argData = arg.split("=");
-      // Find short arg1 and replace with long arg2
-      for (const argument of actionArguments) {
-        if (argData[0] === argument.arg1) {
-          argData[0] = argument.arg2;
-          break;
+    // Every value of each argument, exactly as written after the first "="
+    // (undefined when the flag has no "=value").
+    const rawPrefills = new Map<any, Array<string | undefined>>();
+    let unrecognized = 0;
+    for (const [index, arg] of args.entries()) {
+      const separator = arg.indexOf("=");
+      const flag = separator === -1 ? arg : arg.slice(0, separator);
+      // The name must be one of the argument's two spellings exactly.
+      const argument = actionArguments.find(
+        (candidate: any) => flag === candidate.arg1 || flag === candidate.arg2
+      );
+      if (!argument) {
+        unrecognized = unrecognized || index + 1;
+        continue;
+      }
+      rawPrefills.set(argument, [
+        ...(rawPrefills.get(argument) || []),
+        separator === -1 ? undefined : arg.slice(separator + 1),
+      ]);
+    }
+    // Refuse a pre-filled value before any prompt, instead of substituting
+    // another value or asking for one. Refusals never repeat the value.
+    for (const [argument, rawValues] of rawPrefills) {
+      argument.interactive?.validatePrefill?.(rawValues);
+    }
+    if (unrecognized) {
+      throw new SSVKeysException(
+        `Unrecognized argument at position ${unrecognized}. Give each value as --name=value or -short=value, with a name from --help written exactly as shown.`
+      );
+    }
+    for (const [argument, rawValues] of rawPrefills) {
+      if (rawValues.includes(undefined)) {
+        throw new SSVKeysException(
+          `The argument ${argument.arg2} has no value. Give it as ${argument.arg2}=value, with "=" between the name and the value.`
+        );
+      }
+      if (new Set(rawValues).size > 1) {
+        throw new SSVKeysException(
+          `The argument ${argument.arg2} was given more than once with different values. Give it once.`
+        );
+      }
+      parsedArgs[this.sanitizeArgument(argument.arg2)] = rawValues[0];
+    }
+    // Values asked for in pairs (an operator ID with its key) must come in
+    // equal numbers when both are pre-filled; none is dropped.
+    for (const argument of actionArguments) {
+      for (const partnerName of argument.interactive?.repeatWith || []) {
+        const own = parsedArgs[this.sanitizeArgument(argument.arg2)];
+        const partner = parsedArgs[this.sanitizeArgument(partnerName)];
+        if (
+          own !== undefined &&
+          partner !== undefined &&
+          own.split(",").length !== partner.split(",").length
+        ) {
+          throw new SSVKeysException(
+            pairedCountsRefusal([argument.arg2, partnerName])
+          );
         }
       }
-      const argumentName = this.sanitizeArgument(argData[0]);
-      parsedArgs[argumentName] = String(argData[1]).trim();
     }
     parsedArgs["action"] = selectedAction;
     prompts.override(parsedArgs);
@@ -154,11 +258,13 @@ export class BaseCommand extends ArgumentParser {
   ) {
     let preFilledValue =
       preFilledValues[promptOptions.name].split(",")[dataIndex];
-    if (argument.interactive.options.type === "number") {
-      preFilledValue = parseFloat(preFilledValue);
-      if (String(preFilledValue).endsWith(".0")) {
-        preFilledValue = parseInt(String(preFilledValue), 10);
-      }
+    // A value is converted only by its argument's own rule, which reads the
+    // text as written; otherwise it is passed on unchanged.
+    if (preFilledValue !== undefined && argument.interactive.prefillValue) {
+      preFilledValue = argument.interactive.prefillValue(
+        preFilledValue,
+        dataIndex
+      );
     }
     const override = {
       ...preFilledValues,
@@ -174,13 +280,17 @@ export class BaseCommand extends ArgumentParser {
   ): Promise<any> {
     let response: Record<string, any> = {};
     response = await prompts(promptOptions, extraOptions);
-    while (required && !response[promptOptions.name]) {
+    for (;;) {
+      // A cancelled prompt returns no answer at all; any prompt that is
+      // cancelled ends the run.
       if (Object.keys(response).indexOf(promptOptions.name) === -1) {
-        process.exit(1);
+        throw new PromptCancelledError();
+      }
+      if (!required || response[promptOptions.name]) {
+        return response[promptOptions.name];
       }
       response = await prompts(promptOptions, extraOptions);
     }
-    return response[promptOptions.name];
   }
 
   /**
@@ -191,7 +301,7 @@ export class BaseCommand extends ArgumentParser {
     // Ask for action
     const selectedAction = await this.askAction();
     if (!selectedAction) {
-      process.exit(1);
+      throw new PromptCancelledError();
     }
     const preFilledValues = this.prefillFromArguments(selectedAction, true);
     process.argv.push(selectedAction);
@@ -212,7 +322,12 @@ export class BaseCommand extends ArgumentParser {
       if (!isRepeatable) {
         multi[promptOptions.name] = multi[promptOptions.name] || [];
         multi[promptOptions.name].push(
-          await this.ask(promptOptions, extraOptions)
+          // A required prompt that is aborted ends the run.
+          await this.ask(
+            promptOptions,
+            extraOptions,
+            !!argument.interactive?.required
+          )
         );
       }
       let repeatCount = 0;
@@ -295,16 +410,33 @@ export class BaseCommand extends ArgumentParser {
             preFilledValues
           )
         ) {
-          isRepeatable = (
-            await prompts({
+          isRepeatable = await this.ask(
+            {
               type: "confirm",
               name: "value",
               message: argument.interactive?.repeat,
               initial: true,
-            })
-          ).value;
+            },
+            {}
+          );
         }
         repeatCount++;
+      }
+
+      // Every pre-filled value of a paired list must have been used: when
+      // only one side was pre-filled, the answers must match its count.
+      if (isPaired(argument)) {
+        const names = [argument.arg2, ...argument.interactive.repeatWith];
+        for (const name of names) {
+          const key = this.sanitizeArgument(name);
+          if (
+            preFilledValues[key] !== undefined &&
+            preFilledValues[key].split(",").length !==
+              (multi[key] || []).length
+          ) {
+            throw new SSVKeysException(pairedCountsRefusal(names));
+          }
+        }
       }
 
       // if end of repeat logic, need to validate the list if validator exists
@@ -358,6 +490,16 @@ export class BaseCommand extends ArgumentParser {
   }
 
   /**
+   * Parser errors keep their usage text and exit status; an error that would
+   * repeat a command line token is given a fixed message instead.
+   */
+  override error(message: string | Error): void {
+    super.error(
+      publicParserError(message instanceof Error ? message.message : message)
+    );
+  }
+
+  /**
    * Compile final prompt options
    * @param argument
    */
@@ -382,6 +524,23 @@ export class BaseCommand extends ArgumentParser {
     // Non-interactive execution
     // Add actions
     this.addActionsSubParsers();
+    // An argument that must be written in full is refused in any shortened
+    // form the parser would otherwise complete to it.
+    const tokens = process.argv.slice(2);
+    for (const action of this.actions) {
+      for (const argument of action.options.arguments) {
+        if (!argument.abbreviationRefusal) continue;
+        const shortened = tokens.some((token: string) =>
+          [argument.arg1, argument.arg2].some((option: string) =>
+            abbreviates(token, option)
+          )
+        );
+        if (shortened) {
+          this.error(argument.abbreviationRefusal);
+          return;
+        }
+      }
+    }
     // Execute action
     const args = this.parse_args();
     if (!args.func) {
