@@ -77,7 +77,7 @@
     "prompts": "https://github.com/ssvlabs/prompts.git",
     "ts-node": "10.9.2",
     "tsx": "4.20.3",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "vite": "7.3.8",
     "vitest": "^4.1.12"
   }
