@@ -71,10 +71,12 @@ Once you have installed Node.js, follow instructions:
 ```bash
 git clone https://github.com/ssvlabs/ssv-keys.git
 cd ssv-keys
-npm install -g pnpm@latest-10
+npm install -g pnpm@12
 pnpm install
 pnpm run cli --help
 ```
+
+`pnpm install` also builds the tool into `dist/`. That folder is not kept in the repository. After you change or update the source, run `pnpm run build` again.
 
 This version supports only `hoodi` and `hoodi-stage`. For mainnet, use v2.0.0: after `cd ssv-keys`, run `git checkout v2.0.0`, then run the remaining commands.
 
